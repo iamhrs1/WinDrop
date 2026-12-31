@@ -82,12 +82,14 @@ jobs:
           codesign -d --entitlements - build/xcode/Release-iphonesimulator/WinDrop.app >> build/app.txt 2>&1 || true
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/xcode/Release-iphonesimulator/WinDrop.app
+          xcrun simctl privacy "$device" grant photos-add $app
+          sips -s format jpeg WinDrop/Assets.xcassets/AppIcon.appiconset/icon.png --out build/photo.jpg >/dev/null
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=WinDrop -days 30 -keyout build/key.pem -out build/cert.pem 2>/dev/null
           openssl x509 -in build/cert.pem -outform der -out build/cert.der
-          python3 Checks/pc.py build/cert.pem build/key.pem build/cert.der build/start > build/pc.txt 2>&1 & pc=$!
+          python3 Checks/pc.py build/cert.pem build/key.pem build/cert.der build/photo.jpg build/start > build/pc.txt 2>&1 & pc=$!
           for i in $(seq 90); do grep -q READY build/pc.txt && break; sleep 1; done
           grep -q READY build/pc.txt || { echo "::error::The stand-in PC did not start: $(tail -5 build/pc.txt | tr "\n" " ")"; exit 1; }
-          for offer in live ios; do
+          for offer in live ios photo; do
             echo "launching $offer at $SECONDS s" >> build/app.txt
             xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >> build/app.txt 2>&1 || true
             echo "launched $offer at $SECONDS s" >> build/app.txt

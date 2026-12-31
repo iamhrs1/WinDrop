@@ -263,13 +263,17 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     }
 
     private func addToPhotos(_ file: URL, _ offer: Offer, done: @escaping (String) -> Void) {
+        // Photos recognises a picture by the ending of its name and refuses it without one.
+        let picture = file.appendingPathExtension("jpg")
+        try? FileManager.default.removeItem(at: picture)
+        do { try FileManager.default.moveItem(at: file, to: picture) } catch { return done("not saved: \(error.localizedDescription)") }
         PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = offer.n
-            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: file, options: options)
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: picture, options: options)
         } completionHandler: { ok, error in
             DispatchQueue.main.async {
-                try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.removeItem(at: picture)
                 let result = ok ? "saved" : "not saved: \(error?.localizedDescription ?? "no reason")"
                 Log.shared.add("Photos: \(result)")
                 done(result)
@@ -304,7 +308,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             case .success(let data):
                 Log.shared.markSent(upTo: count)
                 let wrong = problem ?? (try? JSONDecoder().decode(Reply.self, from: data))?.problem
-                self.close(offer, wrong ?? (offer.v == "hello" ? "Connected to your PC" : "\(offer.n) has arrived"))
+                let arrived = photos == nil || photos == "saved" ? "\(offer.n) has arrived" : "The photo arrived, but Photos didn't take it"
+                self.close(offer, wrong ?? (offer.v == "hello" ? "Connected to your PC" : arrived))
             case .failure(let error):
                 if tries == 60 { Log.shared.add("reporting failed: \(error.localizedDescription)") }
                 if tries == 1 || error is Web.Refused { return self.close(offer, "Your PC can't be reached") }
