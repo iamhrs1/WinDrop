@@ -59,7 +59,7 @@ jobs:
   # everything about sleeping need a real iPhone.
   receive:
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,10 +86,13 @@ jobs:
           python3 Checks/pc.py build/cert.pem build/key.pem build/cert.der build/start > build/pc.txt 2>&1 & pc=$!
           for i in $(seq 20); do [ -s build/start/ios ] && break; sleep 1; done
           for offer in live ios; do
-            xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >/dev/null
-            for i in $(seq 155); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
+            echo "launching $offer at $SECONDS s" >> build/app.txt
+            xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >> build/app.txt 2>&1
+            echo "launched $offer at $SECONDS s" >> build/app.txt
+            for i in $(seq 485); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
+            cat "$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/log.txt" >> build/app.txt 2>&1; echo >> build/app.txt
           done
           result=0; wait $pc || result=1
           echo "::notice::$(grep RESULT build/pc.txt || tail -5 build/pc.txt | tr '\n' ' ')"
-          [ $result = 0 ] || echo "::error::$(tail -60 build/pc.txt | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
+          [ $result = 0 ] || echo "::error::$(cat build/app.txt build/pc.txt | tail -90 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result

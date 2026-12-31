@@ -1,7 +1,7 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
 Offers two made-up files: "live" is broken off once in the middle, "ios" is left to iOS's own download.
 Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <folder for the start values>"""
-import base64, hashlib, hmac, json, os, random, ssl, sys, threading
+import base64, hashlib, hmac, json, os, random, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 certificate, private, der, folder = sys.argv[1:]
@@ -12,7 +12,13 @@ data = random.Random(1).randbytes(SIZE)
 wanted = hashlib.sha256(data).hexdigest()
 offers = ["live", "ios"]
 finished = {o: threading.Event() for o in offers}
+heard = {o: threading.Event() for o in offers}
+begun = time.monotonic()
 broken, resumed, problems, said = [], [], [], []
+
+
+def note(text):
+    print(f"{time.monotonic() - begun:6.1f} {text}", flush=True)
 
 
 class PC(BaseHTTPRequestHandler):
@@ -38,6 +44,7 @@ class PC(BaseHTTPRequestHandler):
             return
         if self.path == "/answer":
             said.append(body["o"] + " " + body["e"])
+            heard[body["o"]].set()
             return self.reply(204)
         problem = body.get("x") or (None if body.get("h") == wanted else "wrong content")
         if problem:
@@ -75,7 +82,7 @@ class PC(BaseHTTPRequestHandler):
         self.wfile.write(data[start:])
 
     def log_message(self, text, *values):
-        print(text % values, flush=True)
+        note(text % values)
 
 
 server = ThreadingHTTPServer(("127.0.0.1", PORT), PC)
@@ -94,9 +101,12 @@ for o in offers:
         f.write(base64.b64encode(json.dumps(offer).encode()).decode())
 
 for o in offers:
-    if not finished[o].wait(150):
+    # The first start in a new simulator can take minutes, so the time counts from the first sign of the app.
+    if not heard[o].wait(360):
+        problems.append(o + " never started")
+    elif not finished[o].wait(120):
         problems.append(o + " never finished")
-    print("FINISHED " + o, flush=True)
+    note("FINISHED " + o)
 if not any(resumed):
     problems.append("the broken download didn't go on where it stopped")
 print(f"RESULT resumed at {resumed}, said {said}, problems {problems}", flush=True)
