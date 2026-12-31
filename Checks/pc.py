@@ -1,7 +1,7 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
 Offers two made-up files: "live" is broken off once in the middle, "ios" is left to iOS's own download.
 Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <folder for the start values>"""
-import base64, hashlib, hmac, json, os, random, ssl, sys, threading, time
+import base64, hashlib, hmac, json, os, random, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 certificate, private, der, folder = sys.argv[1:]
@@ -85,7 +85,14 @@ class PC(BaseHTTPRequestHandler):
         note(text % values)
 
 
-server = ThreadingHTTPServer(("127.0.0.1", PORT), PC)
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # The original also looks up this computer's name, which takes half a minute on GitHub's Macs.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+server = Server(("127.0.0.1", PORT), PC)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(certificate, private)
 server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -99,6 +106,7 @@ for o in offers:
     offer = {"o": o, "a": f"127.0.0.1:{PORT}", "n": "Test.bin", "b": SIZE, "v": o}
     with open(os.path.join(folder, o), "w") as f:
         f.write(base64.b64encode(json.dumps(offer).encode()).decode())
+note("READY")
 
 for o in offers:
     # The first start in a new simulator can take minutes, so the time counts from the first sign of the app.
