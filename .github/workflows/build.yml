@@ -72,13 +72,14 @@ jobs:
           echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device" &
           xcodebuild -project WinDrop.xcodeproj -target WinDrop -configuration Release -sdk iphonesimulator -arch "$(uname -m)" \
-            SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
+            SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
           [ $result = 0 ] || echo "::error::$(grep -E 'error:' build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result
 
       - name: Receive files
         run: |
           app=app.windrop.ios
+          codesign -d --entitlements - build/xcode/Release-iphonesimulator/WinDrop.app >> build/app.txt 2>&1 || true
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/xcode/Release-iphonesimulator/WinDrop.app
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=WinDrop -days 30 -keyout build/key.pem -out build/cert.pem 2>/dev/null
@@ -90,9 +91,10 @@ jobs:
             xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >> build/app.txt 2>&1 || true
             echo "launched $offer at $SECONDS s" >> build/app.txt
             for i in $(seq 485); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
-            cat "$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/log.txt" >> build/app.txt 2>&1 || true; echo >> build/app.txt
+            log="$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/log.txt"
+            { head -30 "$log"; echo; echo "... $(wc -l < "$log") lines"; } >> build/app.txt 2>&1 || true
           done
           result=0; wait $pc || result=1
           echo "::notice::$(grep RESULT build/pc.txt || tail -5 build/pc.txt | tr '\n' ' ')"
-          [ $result = 0 ] || echo "::error::$(cat build/app.txt build/pc.txt | tail -90 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
+          [ $result = 0 ] || echo "::error::$({ cat build/app.txt; echo "--- PC"; head -40 build/pc.txt; } | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result

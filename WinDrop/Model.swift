@@ -237,7 +237,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             close(offer, "Your PC ended the share")
         case .failure(let error):
             let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-            Log.shared.add("download broke off (\((error as NSError).code)), \(data == nil ? "from the start" : "can go on"), \(state)")
+            Log.shared.add("download broke off (\((error as NSError).code), \((error as NSError).userInfo[NSUnderlyingErrorKey].map { "\($0)" } ?? "no detail")), \(data == nil ? "from the start" : "can go on"), \(state)")
             if let data { job?.resume = data }
             // Tried again soon, and also at every signal from the PC in case the app sleeps until then.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.fetch() }
