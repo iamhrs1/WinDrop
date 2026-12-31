@@ -94,7 +94,7 @@ for o in offers:
         f.write(base64.b64encode(json.dumps(offer).encode()).decode())
 
 for o in offers:
-    if not finished[o].wait(90):
+    if not finished[o].wait(150):
         problems.append(o + " never finished")
     print("FINISHED " + o, flush=True)
 if not any(resumed):

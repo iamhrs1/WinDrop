@@ -58,7 +58,7 @@ jobs:
   # Lets the app download from a stand-in for the PC and compares what arrives. Bluetooth, the pop-up, Photos and
   # everything about sleeping need a real iPhone.
   receive:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,7 +87,7 @@ jobs:
           for i in $(seq 20); do [ -s build/start/ios ] && break; sleep 1; done
           for offer in live ios; do
             xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >/dev/null
-            for i in $(seq 95); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
+            for i in $(seq 155); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
           done
           result=0; wait $pc || result=1
           echo "::notice::$(grep RESULT build/pc.txt || tail -5 build/pc.txt | tr '\n' ' ')"
