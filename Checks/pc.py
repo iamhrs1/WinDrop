@@ -1,0 +1,103 @@
+"""Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
+Offers two made-up files: "live" is broken off once in the middle, "ios" is left to iOS's own download.
+Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <folder for the start values>"""
+import base64, hashlib, hmac, json, os, random, ssl, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+certificate, private, der, folder = sys.argv[1:]
+PORT, SIZE = 8791, 40_000_000
+key = os.urandom(16)
+token = hmac.new(key, b"token", hashlib.sha256).hexdigest().upper()
+data = random.Random(1).randbytes(SIZE)
+wanted = hashlib.sha256(data).hexdigest()
+offers = ["live", "ios"]
+finished = {o: threading.Event() for o in offers}
+broken, resumed, problems, said = [], [], [], []
+
+
+class PC(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, status, value=None):
+        body = b"" if value is None else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self):
+        if self.headers.get("Authorization") == "Bearer " + token:
+            return True
+        problems.append("wrong token")
+        self.reply(401)
+        return False
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if not self.allowed():
+            return
+        if self.path == "/answer":
+            said.append(body["o"] + " " + body["e"])
+            return self.reply(204)
+        problem = body.get("x") or (None if body.get("h") == wanted else "wrong content")
+        if problem:
+            problems.append(body["o"] + ": " + problem)
+        for line in body["log"]:
+            print("PHONE " + line, flush=True)
+            if "calculates like the PC: false" in line:
+                problems.append("the app calculates differently from the PC")
+        self.reply(200, {"problem": problem})
+        finished[body["o"]].set()
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        offer = self.path.split("/")[-1]
+        start = 0
+        if (self.headers.get("Range") or "").startswith("bytes="):
+            start = int(self.headers["Range"][6:].split("-")[0])
+        if start:
+            resumed.append(start)
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", '"' + offer + '"')
+        self.send_header("Last-Modified", "Wed, 01 Jan 2020 00:00:00 GMT")
+        self.send_header("Content-Length", str(SIZE - start))
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{SIZE - 1}/{SIZE}")
+        self.end_headers()
+        if offer == "live" and not broken:
+            broken.append(offer)
+            self.wfile.write(data[: SIZE // 2])
+            self.close_connection = True
+            return
+        self.wfile.write(data[start:])
+
+    def log_message(self, text, *values):
+        print(text % values, flush=True)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", PORT), PC)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(certificate, private)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+with open(der, "rb") as f:
+    pairing = key + hashlib.sha256(f.read()).digest()
+with open(os.path.join(folder, "code"), "w") as f:
+    f.write("windrop://pair?d=" + base64.urlsafe_b64encode(pairing).decode().rstrip("="))
+for o in offers:
+    offer = {"o": o, "a": f"127.0.0.1:{PORT}", "n": "Test.bin", "b": SIZE, "v": o}
+    with open(os.path.join(folder, o), "w") as f:
+        f.write(base64.b64encode(json.dumps(offer).encode()).decode())
+
+for o in offers:
+    if not finished[o].wait(90):
+        problems.append(o + " never finished")
+    print("FINISHED " + o, flush=True)
+if not any(resumed):
+    problems.append("the broken download didn't go on where it stopped")
+print(f"RESULT resumed at {resumed}, said {said}, problems {problems}", flush=True)
+sys.exit(1 if problems else 0)
