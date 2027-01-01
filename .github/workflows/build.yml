@@ -108,8 +108,8 @@ jobs:
           # Exactly the others are still there, with their content.
           LC_ALL=C grep -vE '  (Report\.txt|Photo .*\.jpg)$' build/start/expected > build/start/left
           result=0
-          grep -q "files before 5, now 3" "$log" || result=1
-          [ "$(ls "$data/Documents" | wc -l)" -eq 3 ] && [ "$(wc -l < build/start/left)" -eq 3 ] || result=1
+          grep -q "files before 6, now 4" "$log" || result=1
+          [ "$(ls "$data/Documents" | wc -l)" -eq 4 ] && [ "$(wc -l < build/start/left)" -eq 4 ] || result=1
           (cd "$data/Documents" && shasum -a 256 -c "$OLDPWD/build/start/left") || result=1
           [ $result = 0 ] || echo "::error::$({ ls -l "$data/Documents"; tail -5 "$log"; } | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           sleep 8

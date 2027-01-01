@@ -66,6 +66,9 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private var job: Job? { didSet { save() } }
     /// A question to the PC, a download or saving is under way.
     private var busy = false
+    /// The files after the current one, as the PC last listed them.
+    private var queue: [Listed] = []
+    private var refreshing = false
     private var lastContact: Date?
     private var acceptedAt = Date.distantPast
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -86,6 +89,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         UserDefaults.standard.removeObject(forKey: "history")      // from before the folder itself was listed
         refresh()
         if let data = UserDefaults.standard.data(forKey: "share") { job = try? JSONDecoder().decode(Job.self, from: data) }
+        if job?.resume == nil { Storage.clearTemporary() }
         if let saved = Pairing.load() {
             paired = true
             use(saved)
@@ -99,17 +103,19 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     /// Opening the app also looks for the PC, in case the pop-up didn't come.
     func opened() {
+        // After a restart of the iPhone it can only be read once the iPhone was unlocked.
+        if pairing == nil, !connecting, let saved = Pairing.load() { paired = true; use(saved) }
         check()
         refresh()
         if job == nil, !connecting { radio?.release() } else { fetch() }
     }
 
     private func use(_ pairing: Pairing) {
-        radio?.stop()
         web?.close()
         self.pairing = pairing
         web = Web(pairing: pairing, progress: { [weak self] in self?.progressed($0) }, ended: { [weak self] in self?.downloaded($0) })
         #if !targetEnvironment(simulator)
+        if let radio { return radio.listen(for: pairing.service) }
         radio = Radio(service: pairing.service,
                       offered: { [weak self] in self?.offered($0) },
                       signalled: { [weak self] in self?.signalled() },
@@ -191,7 +197,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         Log.shared.add("not connected: \(why)")
         (connecting, trouble) = (false, why)
         (activity, detail) = (paired ? "Not connected to the new PC" : "Ready", why)
-        if let old = Pairing.load() { use(old) } else { radio?.stop(); radio = nil }
+        if let old = Pairing.load() { use(old) } else { radio?.stop(); pairing = nil }
     }
 
     // MARK: The offer
@@ -307,11 +313,19 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         // Already here, but the PC hasn't heard of it.
         if job.saved[next.i] != nil { return report(next, problem: nil) }
         if let problem = job.failed[next.i] { return report(next, problem: problem) }
-        (job.file, job.resume) = (next, nil)
-        job.total = job.got + files.reduce(0) { $0 + $1.b }
+        // The others follow without asking again, which saves time with many small files.
+        queue = files.dropFirst().filter { job.saved[$0.i] == nil && job.failed[$0.i] == nil }
+        job.total = job.got + next.b + queue.reduce(0) { $0 + $1.b }
         self.job = job
-        guard Storage.hasRoom(for: next.b) else { return failed(next, "Not enough space on the iPhone") }
-        download(next)
+        begin(next)
+    }
+
+    private func begin(_ file: Listed) {
+        guard var job else { return }
+        (job.file, job.resume) = (file, nil)
+        self.job = job
+        guard Storage.hasRoom(for: file.b) else { return failed(file, "Not enough space on the iPhone") }
+        download(file)
     }
 
     private func download(_ file: Listed) {
@@ -334,9 +348,11 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         case .success(let place):
             lastContact = .now
             do {
-                self.job?.saved[file.i] = try Storage.keep(place, file.n)
-                self.job?.got += file.b
-                refresh()
+                var now = job
+                now.saved[file.i] = try Storage.keep(place, file.n)
+                now.got += file.b
+                self.job = now
+                refreshSoon()
                 report(file, problem: nil)
             } catch { failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
         case .failure(let error as Web.Refused) where error.status == 404:      // gone on the PC, which knows it
@@ -360,15 +376,18 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     }
 
     private func report(_ file: Listed, problem: String?) {
-        guard let job else { return }
-        self.job?.file = nil
-        self.job?.resume = nil
-        web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem)) { result in
-            guard self.job?.offer.o == job.offer.o else { return }
+        guard var job else { return }
+        (job.file, job.resume) = (nil, nil)
+        self.job = job
+        let next = queue.isEmpty ? nil : queue.removeFirst()
+        // If this gets lost, the PC lists the file again at the end.
+        web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem)) { [job] result in
+            guard next == nil, self.job?.offer.o == job.offer.o else { return }
             if case .failure(let error) = result { return self.later(error) }
             self.busy = false
             self.fetch()
         }
+        if let next { DispatchQueue.main.async { [job] in if self.job?.offer.o == job.offer.o { self.begin(next) } } }
     }
 
     /// Tried again soon, and also at every signal from the PC in case the app sleeps until then.
@@ -404,6 +423,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         Log.shared.add("finished: \(text), \(state)")
         UserDefaults.standard.set(offer.o, forKey: "last")
         drop()
+        refresh()
         (activity, detail) = (text, Self.idle)
         if notify {
             let note = UNMutableNotificationContent()
@@ -423,6 +443,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// Forgets the current offer and stops its download.
     private func drop() {
         job = nil
+        queue = []
         web?.cancel()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["offer"])
         (question, receiving, fraction, busy, lastContact) = (nil, false, nil, false, nil)
@@ -443,6 +464,16 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     /// Looks what is in the folder now.
     func refresh() { files = Storage.all() }
+
+    /// At most once a second, because many small files can arrive in that time.
+    private func refreshSoon() {
+        guard !refreshing else { return }
+        refreshing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.refreshing = false
+            self.refresh()
+        }
+    }
 
     func delete(_ names: Set<String>) {
         for name in names {

@@ -50,6 +50,8 @@ final class Web: NSObject, URLSessionDownloadDelegate {
         let old = current
         current = nil       // so that its end isn't reported
         old?.cancel()
+        if case .success(let place) = arrived { try? FileManager.default.removeItem(at: place) }
+        arrived = nil
     }
 
     // MARK: Asking

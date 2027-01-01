@@ -1,6 +1,6 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
 Connects the app, then shares a photo, a large file that is broken off once in the middle, two documents with the same
-name and a damaged picture. What should be in the Files app afterwards is written to <folder>/expected.
+name, a damaged picture and one whose name is too long for the iPhone. What should be in the Files app afterwards is written to <folder>/expected.
 Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <photo.jpg> <folder>"""
 import base64, hashlib, hmac, json, os, random, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,12 +10,12 @@ PORT = 8791
 once, lasting = os.urandom(16), os.urandom(16)
 noise = random.Random(1)
 with open(photo, "rb") as f:
-    files = {1: ("Photo Ä.jpg", f.read()), 2: ("Big.bin", noise.randbytes(40_000_000)), 3: ("Report.txt", b"one"), 4: ("Report.txt", b"two"), 5: ("Broken.jpg", b"not a picture")}
-expected = {"Photo Ä.jpg": files[1][1], "Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1]}
+    files = {1: ("Photo Ä.jpg", f.read()), 2: ("Big.bin", noise.randbytes(40_000_000)), 3: ("Report.txt", b"one"), 4: ("Report.txt", b"two"), 5: ("Broken.jpg", b"not a picture"), 6: ("長" * 100 + ".txt", b"long name")}
+expected = {"Photo Ä.jpg": files[1][1], "Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1], "長" * 78 + ".txt": b"long name"}
 began, paired, accepted, over, logged = (threading.Event() for _ in range(5))
 begun = time.monotonic()
 waiting = dict(files)
-broken, resumed, problems, asked, slow = [], [], [], [], []
+broken, resumed, problems, asked, slow, lists = [], [], [], [], [], []
 
 
 def token(key):
@@ -86,6 +86,7 @@ class PC(BaseHTTPRequestHandler):
             problems.append("asked for files before accepting")
             return self.reply(403)
         if self.path == "/list":
+            lists.append(len(waiting))
             self.reply(200, {"files": [{"i": i, "n": n, "b": len(d)} for i, (n, d) in waiting.items()]})
             if not waiting:
                 over.set()
@@ -132,7 +133,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 def write(name, text):
-    with open(os.path.join(folder, name), "w") as f:
+    with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
         f.write(text)
 
 
@@ -154,6 +155,8 @@ for event, seconds, text in ((began, 360, "the app never started"), (paired, 30,
         break
 if 20_000_000 not in resumed:
     problems.append("the broken download didn't go on where it stopped")
+if len(lists) > 3:
+    problems.append("asked for the list too often")
 pause = max((b - a for a, b in zip(asked, asked[1:])), default=0)
-print(f"RESULT longest pause {pause:.1f} s, slow {slow}, resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
+print(f"RESULT lists with {lists} files, longest pause {pause:.1f} s, slow {slow}, resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
 sys.exit(1 if problems else 0)

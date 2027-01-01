@@ -22,7 +22,13 @@ enum Storage {
         var safe = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         while safe.hasPrefix(".") { safe.removeFirst() }
         if safe.isEmpty { safe = "File" }
-        let (stem, ending) = ((safe as NSString).deletingPathExtension, (safe as NSString).pathExtension)
+        var (stem, ending) = ((safe as NSString).deletingPathExtension, (safe as NSString).pathExtension)
+        // The iPhone allows 255 bytes, Windows 255 letters, and many letters have three bytes. Some are kept for a number.
+        if safe.utf8.count > 240 {
+            if ending.utf8.count > 30 { (stem, ending) = (safe, "") }
+            while stem.utf8.count + ending.utf8.count > 238 { stem.removeLast() }
+            safe = ending.isEmpty ? stem : "\(stem).\(ending)"
+        }
         var free = safe
         var number = 2
         while FileManager.default.fileExists(atPath: folder.appending(path: free).path) {
@@ -41,6 +47,11 @@ enum Storage {
             guard let facts = try? place.resourceValues(forKeys: keys), facts.isRegularFile == true else { return nil }
             return Stored(name: place.lastPathComponent, size: Int64(facts.fileSize ?? 0), date: facts.addedToDirectoryDate ?? facts.creationDate ?? .distantPast)
         }.sorted { $0.date > $1.date }
+    }
+
+    /// Removes what downloads left behind that iOS or the person ended.
+    static func clearTemporary() {
+        for place in (try? FileManager.default.contentsOfDirectory(at: .temporaryDirectory, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: place) }
     }
 
     static func delete(_ name: String) throws {

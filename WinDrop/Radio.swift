@@ -9,7 +9,8 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private static let offer = CBUUID(string: "B3A40001-5D1C-4E0E-9D57-2F6A1C7E8B10")
     private static let answer = CBUUID(string: "B3A40002-5D1C-4E0E-9D57-2F6A1C7E8B10")
 
-    private let service: CBUUID
+    /// The PC to look for. Nil while there is none.
+    private var service: CBUUID?
     private let offered: (Data) -> Void
     private let signalled: () -> Void
     /// The PC stopped sharing (true), or the connection broke.
@@ -24,7 +25,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private var way = "reconnect"
     private var emptyFinds = 0
 
-    /// Everything runs on the main queue.
+    /// Everything runs on the main queue. Only one may ever be made: iOS refuses Bluetooth to a second one with the same name.
     init(service: UUID, offered: @escaping (Data) -> Void, signalled: @escaping () -> Void, gone: @escaping (Bool) -> Void, changed: @escaping () -> Void, log: @escaping (String) -> Void) {
         self.service = CBUUID(nsuuid: service)
         self.offered = offered
@@ -60,16 +61,22 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if let pc, pc.state == .connected { central.cancelPeripheralConnection(pc) } else { wait() }
     }
 
+    /// Looks for another PC from now on, or for the same one with a new key.
+    func listen(for new: UUID) {
+        service = CBUUID(nsuuid: new)
+        release()
+    }
+
     func stop() {
-        if central.state == .poweredOn {
-            central.stopScan()
-            if let pc { central.cancelPeripheralConnection(pc) }
-        }
-        central.delegate = nil
+        service = nil
+        (offerPlace, answerPlace) = (nil, nil)
+        guard central.state == .poweredOn else { return }
+        central.stopScan()
+        if let pc { central.cancelPeripheralConnection(pc) }
     }
 
     private func wait() {
-        guard central.state == .poweredOn else { return }
+        guard let service, central.state == .poweredOn else { return }
         // Starting anew matters: iOS reports each device only once for every scan.
         central.stopScan()
         central.scanForPeripherals(withServices: [service])
@@ -97,10 +104,11 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         (offerPlace, answerPlace) = (nil, nil)
         guard central.state == .poweredOn else { return }
         wait()
-        if let pc, pc.state == .connected { pc.discoverServices([service]) }
+        if let pc, pc.state == .connected { look(pc) }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover found: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
+        guard service != nil else { return }
         log("found by scan, signal \(rssi)")
         way = "scan"
         if found.identifier != pc?.identifier {
@@ -108,14 +116,14 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             pc = found
             found.delegate = self
         }
-        if found.state == .connected { found.discoverServices([service]) } else { central.connect(found) }
+        if found.state == .connected { look(found) } else { central.connect(found) }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard peripheral.identifier == pc?.identifier else { return central.cancelPeripheralConnection(peripheral) }
+        guard service != nil, peripheral.identifier == pc?.identifier else { return central.cancelPeripheralConnection(peripheral) }
         log("connected by \(way)")
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "pc")
-        peripheral.discoverServices([service])
+        look(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -134,6 +142,10 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     // MARK: Reading the offer
 
+    private func look(_ pc: CBPeripheral) {
+        if let service { pc.discoverServices([service]) }
+    }
+
     /// The PC's program was started or ended while the connection stayed.
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidated: [CBService]) {
         guard peripheral.identifier == pc?.identifier else { return }
@@ -141,11 +153,11 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         (offerPlace, answerPlace) = (nil, nil)
         way = "service"
         wait()
-        peripheral.discoverServices([service])
+        look(peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard peripheral.identifier == pc?.identifier else { return }
+        guard let service, peripheral.identifier == pc?.identifier else { return }
         if let found = peripheral.services?.first(where: { $0.uuid == service }) {
             return peripheral.discoverCharacteristics([Self.offer, Self.answer], for: found)
         }
@@ -159,7 +171,8 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard peripheral.identifier == pc?.identifier else { return }
+        // An answer about the PC that was looked for before.
+        guard service.uuid == self.service, peripheral.identifier == pc?.identifier else { return }
         answerPlace = service.characteristics?.first { $0.uuid == Self.answer }
         guard let place = service.characteristics?.first(where: { $0.uuid == Self.offer }) else { return log("the offer is missing") }
         offerPlace = place
