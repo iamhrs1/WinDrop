@@ -60,12 +60,15 @@ class PC(BaseHTTPRequestHandler):
         body = b"" if value is None else json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("WinDrop-Version", "9.8")
         self.end_headers()
         self.wfile.write(body)
 
     def allowed(self, key):
         if self.headers.get("WinDrop-Folders") != "1":
             problems.append("doesn't say that it can take folders")
+        if not (self.headers.get("WinDrop-Version") or "").startswith("2."):
+            problems.append("doesn't say its version")
         if self.headers.get("Authorization") == token(key):
             return True
         problems.append("wrong token for " + self.path)
@@ -96,6 +99,8 @@ class PC(BaseHTTPRequestHandler):
                     slow.append(line)
                 if "calculates like the PC: false" in line:
                     problems.append("the app calculates differently from the PC")
+                if "reads the end of the signature: false" in line:
+                    problems.append("the app can't read how long it is signed")
             logged.set()
         self.reply(204)
 
@@ -170,6 +175,7 @@ with open(der, "rb") as f:
 write("pair", offer(o="pair", v="pair"))
 write("files", offer(o="files", v="files", k="item", c=8, b=sum(len(d) for _, d in files.values()), n=""))
 write("left-offer", offer(o="left", v="files", k="file", c=1, b=3, n="Left.txt"))
+write("huge-offer", offer(o="huge", v="files", k="file", c=1, b=10**15, n="Huge.bin"))
 write("expected", "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in expected.items()))
 note("READY")
 

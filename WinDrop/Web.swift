@@ -8,6 +8,8 @@ final class Web: NSObject, URLSessionDownloadDelegate {
     private let progress: (Int64) -> Void
     /// The file, or why it stopped.
     private let ended: (Result<URL, Error>) -> Void
+    /// The version of the PC program, nil if it doesn't say.
+    private let met: (String?) -> Void
 
     /// The PC's answer. Trying again doesn't change it.
     struct Refused: LocalizedError {
@@ -28,8 +30,9 @@ final class Web: NSObject, URLSessionDownloadDelegate {
     }()
 
     /// Everything runs on the main queue.
-    init(pairing: Pairing, progress: @escaping (Int64) -> Void, ended: @escaping (Result<URL, Error>) -> Void) {
+    init(pairing: Pairing, progress: @escaping (Int64) -> Void, ended: @escaping (Result<URL, Error>) -> Void, met: @escaping (String?) -> Void) {
         self.pairing = pairing
+        self.met = met
         self.progress = progress
         self.ended = ended
     }
@@ -65,6 +68,7 @@ final class Web: NSObject, URLSessionDownloadDelegate {
         }
         session.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status / 100 == 2 { self.met((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "WinDrop-Version")) }
             if let error { done(.failure(error)) } else if status / 100 == 2 { done(.success(data ?? Data())) } else { done(.failure(Refused(status: status))) }
         }.resume()
     }
@@ -74,6 +78,7 @@ final class Web: NSObject, URLSessionDownloadDelegate {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "WinDrop-Folders")      // otherwise the PC packs folders
+        request.setValue(Install.version, forHTTPHeaderField: "WinDrop-Version")
         return request
     }
 

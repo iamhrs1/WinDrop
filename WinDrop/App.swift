@@ -31,6 +31,7 @@ struct MainView: View {
     /// What is to be deleted, while the app asks about it.
     @State private var doomed: Set<String> = []
     @State private var asking = false
+    @State private var showsAbout = UserDefaults.standard.bool(forKey: "about")      // for the check
 
     var body: some View {
         NavigationStack {
@@ -38,8 +39,14 @@ struct MainView: View {
                 if model.paired || model.connecting { list } else { welcome }
             }
             .navigationTitle("WinDrop")
+            .toolbar {
+                if !editing.isEditing {
+                    ToolbarItem(placement: .topBarLeading) { Button("About WinDrop", systemImage: "info.circle") { showsAbout = true } }
+                }
+            }
         }
         .quickLookPreview($preview)
+        .sheet(isPresented: $showsAbout) { About() }
         .confirmationDialog(question, isPresented: $asking, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 model.delete(doomed)
@@ -83,6 +90,9 @@ struct MainView: View {
         List(selection: $chosen) {
             Group {
                 share
+                if Install.endsSoon, let end = Install.end {
+                    Section { Label("Install WinDrop again soon. iOS opens it only until \(end.formatted(date: .abbreviated, time: .shortened)).", systemImage: "exclamationmark.triangle") }
+                }
                 if !model.missing.isEmpty {
                     Section("Needs your attention") {
                         ForEach(model.missing, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
@@ -96,6 +106,11 @@ struct MainView: View {
                 }
             }
             .selectionDisabled()
+            if model.looked, model.files.isEmpty, model.question == nil, !model.receiving {
+                ContentUnavailableView("No files yet", systemImage: "tray", description: Text("What your PC sends appears here and in the Files app."))
+                    .listRowBackground(Color.clear)
+                    .selectionDisabled()
+            }
             if !model.files.isEmpty {
                 Section {
                     ForEach(model.files) { file in
@@ -144,14 +159,16 @@ struct MainView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your PC wants to share \(offer.what)").font(.headline)
                     Text(offer.size).foregroundStyle(.secondary)
+                    if let full = model.full { Label(full, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
                 }
+                .accessibilityElement(children: .combine)
                 Button("Accept") { model.accept() }.bold()
                 Button("Decline", role: .destructive) { model.decline() }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.activity).font(.headline)
                     if let detail = model.detail { Text(detail).foregroundStyle(.secondary) }
-                    if let fraction = model.fraction { ProgressView(value: min(max(fraction, 0), 1)) }
+                    if let fraction = model.fraction { ProgressView(value: min(max(fraction, 0), 1)).accessibilityLabel("Progress") }
                 }
                 if model.receiving { Button("Stop", role: .destructive) { model.stop() } }
             }
@@ -161,9 +178,17 @@ struct MainView: View {
     /// Opens the file, or the folder in the Files app, except while several are being chosen.
     @ViewBuilder private func row(_ file: Stored) -> some View {
         let label = LabeledContent {
-            Text(size(file.size))
+            HStack(spacing: 8) {
+                Text(size(file.size))
+                if model.new.contains(file.name) { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityElement().accessibilityLabel("New") }
+            }
         } label: {
-            Label(file.name, systemImage: file.isFolder ? "folder" : "doc").foregroundStyle(Color.primary).lineLimit(1)
+            HStack(spacing: 12) {
+                Thumbnail(file: file)
+                Text(file.name).foregroundStyle(Color.primary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(file.isFolder ? "Folder" : "")
         }
         if editing.isEditing {
             label
@@ -171,6 +196,7 @@ struct MainView: View {
             Button {
                 // It may have been moved in the Files app meanwhile.
                 guard FileManager.default.fileExists(atPath: file.place.path) else { return model.refresh() }
+                model.seen(file.name)
                 if file.isFolder { model.openFolder(file.name) } else { preview = file.place }
             } label: { label }
         }

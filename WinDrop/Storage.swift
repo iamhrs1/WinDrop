@@ -103,9 +103,10 @@ enum Storage {
         try FileManager.default.removeItem(at: folder.appending(path: name))
     }
 
-    /// Whether the file fits, with some room left for iOS.
-    static func hasRoom(for bytes: Int64) -> Bool {
-        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage else { return true }
-        return free > bytes + 200_000_000
+    /// How many bytes have to be deleted before these fit, with some room left for iOS. Nil if they fit.
+    static func lacking(for bytes: Int64) -> Int64? {
+        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage else { return nil }
+        let (needed, tooMany) = bytes.addingReportingOverflow(200_000_000)
+        return tooMany ? bytes : needed < free ? nil : needed - free
     }
 }

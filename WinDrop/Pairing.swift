@@ -60,6 +60,8 @@ struct Pairing: Codable, Equatable {
         try? JSONEncoder().encode(self).write(to: Self.file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    static func forget() { try? FileManager.default.removeItem(at: file) }
+
     /// The PC's tests print the same values, so both sides are known to calculate alike.
     static var calculatesLikeThePC: Bool {
         let test = Pairing(key: Data([UInt8](0..<16)), fingerprint: Data())
