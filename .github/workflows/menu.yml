@@ -34,6 +34,6 @@ jobs:
           "::notice title=sum::$((Get-FileHash WinDropMenu.dll -Algorithm SHA256).Hash) $($raw.Length) bytes, $((Get-Item dll.txt).Length) letters"
 
       # A note holds 4096 characters, and a step ten notes.
-      - { name: Part 1, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 0..9) { if ($n * 4000 -lt $t.Length) { "::notice title=part $n::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }' }
-      - { name: Part 2, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 10..19) { if ($n * 4000 -lt $t.Length) { "::notice title=part $n::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }' }
-      - { name: Part 3, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 20..29) { if ($n * 4000 -lt $t.Length) { "::notice title=part $n::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }; if ($t.Length -gt 120000) { "::error::too large for the notes"; exit 1 }' }
+      - { name: Part 1, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 0..9) { if ($n * 4000 -lt $t.Length) { "::notice title=part ${n}::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }' }
+      - { name: Part 2, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 10..19) { if ($n * 4000 -lt $t.Length) { "::notice title=part ${n}::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }' }
+      - { name: Part 3, shell: pwsh, run: '$t = Get-Content dll.txt -Raw; foreach ($n in 20..29) { if ($n * 4000 -lt $t.Length) { "::notice title=part ${n}::" + $t.Substring($n * 4000, [Math]::Min(4000, $t.Length - $n * 4000)) } }; if ($t.Length -gt 120000) { "::error::too large for the notes"; exit 1 }' }
