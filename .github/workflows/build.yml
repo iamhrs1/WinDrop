@@ -4,6 +4,7 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore: ['Windows/**', '.github/workflows/menu.yml', 'README.md']
   workflow_dispatch:
 
 permissions:

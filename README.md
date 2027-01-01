@@ -5,3 +5,5 @@ Receives files from a Windows PC the way AirDrop does: Bluetooth announces a sha
 Folders arrive as folders, file by file. The app lists what is in its folder. Swipe a file to the left, hold it, or use Select to delete; *Open folder in Files* shows the folder in the Files app.
 
 The workflow builds an unsigned IPA, which has to be signed before an iPhone accepts it, and lets the app receive files in a simulator from a stand-in for the PC (`Checks/pc.py`).
+
+`Windows/Menu.cpp` is the "Send to iPhone" entry in the right-click menu of Windows 11, which starts WinDrop on the PC. GitHub builds it because the PC has no C++ compiler.
