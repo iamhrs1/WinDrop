@@ -112,7 +112,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         if let saved = Pairing.load() {
             paired = true
             use(saved)
-            if job?.accepted == true { acceptedAt = .now; receiving = true; activity = "Receiving"; detail = nil; fetch() } else { question = job?.offer }
+            if job?.accepted == true { acceptedAt = .now; receiving = true; activity = "Receiving"; detail = nil; fetch() } else { question = job?.offer; checkQuestion() }
         }
         check()
         #if targetEnvironment(simulator)
@@ -126,7 +126,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         if pairing == nil, !connecting, let saved = Pairing.load() { paired = true; use(saved) }
         check()
         refresh()
-        if job == nil, !connecting { radio?.release() } else { fetch() }
+        if job == nil, !connecting { radio?.release() } else { fetch(); checkQuestion() }
     }
 
     private func use(_ pairing: Pairing) {
@@ -304,6 +304,16 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         }
     }
 
+    /// The share may have ended while the app slept or was closed, and then nothing would take the question away.
+    private func checkQuestion() {
+        guard let offer = question, radio?.canAnswer != true else { return }
+        web?.ask(offer, "answer", Answer(o: offer.o, e: "shown")) { result in
+            guard self.question == offer, case .failure(let error) = result else { return }
+            if let refused = error as? Web.Refused, [401, 410].contains(refused.status) { return self.close("Your PC no longer shares \(offer.what)", notify: false) }
+            self.gone(false)
+        }
+    }
+
     // MARK: The files
 
     /// Starts or goes on. Harmless if it is already running.
@@ -409,6 +419,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private func failed(_ file: Listed, _ why: String) {
         Log.shared.add("not saved: \(why)")
         job?.failed[file.i] = why
+        job?.total -= file.b        // or the bar would never get to its end
         report(file, problem: why)
     }
 
@@ -502,20 +513,22 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     // MARK: What has arrived
 
     /// Looks what is in the folder now.
-    func refresh() {
+    func refresh(done: @escaping () -> Void = {}) {
         keeper.async {
             let now = Storage.all()
-            DispatchQueue.main.async { self.files = now }
+            DispatchQueue.main.async {
+                self.files = now
+                done()
+            }
         }
     }
 
-    /// At most once a second, because many small files can arrive in that time.
+    /// At most once a second, because many small files can arrive in that time, and never while it is still looking.
     private func refreshSoon() {
         guard !refreshing else { return }
         refreshing = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            self.refreshing = false
-            self.refresh()
+            self.refresh { self.refreshing = false }
         }
     }
 
@@ -594,6 +607,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             let before = Storage.all().count
             delete(Set(names.split(separator: "/").map(String.init))) { Log.shared.add("files before \(before), now \(self.files.count)") }
         }
+        // Left as a question, which the next start finds again.
+        if let offer = checkOffer("left") { job = Job(offer: offer) }
         if let name = UserDefaults.standard.string(forKey: "folder") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openFolder(name) } }
         guard let code = UserDefaults.standard.string(forKey: "code"), let url = URL(string: code), let once = Pairing(url), let offer = checkOffer("pair") else { return }
         Log.shared.add("calculates like the PC: \(Pairing.calculatesLikeThePC)")

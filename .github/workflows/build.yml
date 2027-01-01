@@ -126,3 +126,13 @@ jobs:
           sleep 25
           bash Checks/picture.sh folder
           grep -q "folder opened: true" "$log" || { echo "::error::$(tail -3 "$log" | tr '\n' ' ')"; exit 1; }
+
+      # The stand-in PC has ended by now, so a question from before must go away by itself.
+      - name: Forget an old question
+        run: |
+          log="$data/Library/Application Support/log.txt"
+          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -left "$(cat build/start/left-offer)"
+          sleep 8
+          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios
+          for i in $(seq 60); do grep -q "no longer shares Left.txt" "$log" && break; sleep 1; done
+          grep -q "no longer shares Left.txt" "$log" || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; exit 1; }

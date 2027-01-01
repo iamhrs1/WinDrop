@@ -169,6 +169,7 @@ with open(der, "rb") as f:
     write("code", "windrop://pair?d=" + base64.urlsafe_b64encode(once + hashlib.sha256(f.read()).digest()).decode().rstrip("="))
 write("pair", offer(o="pair", v="pair"))
 write("files", offer(o="files", v="files", k="item", c=8, b=sum(len(d) for _, d in files.values()), n=""))
+write("left-offer", offer(o="left", v="files", k="file", c=1, b=3, n="Left.txt"))
 write("expected", "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in expected.items()))
 note("READY")
 
