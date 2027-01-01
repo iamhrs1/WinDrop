@@ -1,6 +1,7 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
 Connects the app, then shares a photo, a large file that is broken off once in the middle, two documents with the same
-name, a damaged picture and one whose name is too long for the iPhone. What should be in the Files app afterwards is written to <folder>/expected.
+name, a damaged picture and one whose name is too long for the iPhone, and two folders of the same name,
+one of them with many small files. What should be in the Files app afterwards is written to <folder>/expected.
 Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <photo.jpg> <folder>"""
 import base64, hashlib, hmac, json, os, random, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,23 @@ noise = random.Random(1)
 with open(photo, "rb") as f:
     files = {1: ("Photo Ä.jpg", f.read()), 2: ("Big.bin", noise.randbytes(40_000_000)), 3: ("Report.txt", b"one"), 4: ("Report.txt", b"two"), 5: ("Broken.jpg", b"not a picture"), 6: ("長" * 100 + ".txt", b"long name")}
 expected = {"Photo Ä.jpg": files[1][1], "Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1], "長" * 78 + ".txt": b"long name"}
+places = {}     # where files of folders belong: number -> what the list says about it
+
+
+def add(folder, root, kept, path, content):
+    """kept is the name the folder should get on the iPhone. Without content it is an empty folder."""
+    number = len(files) + 1
+    files[number] = (path.split("/")[-1], content or b"")
+    places[number] = {"f": folder, "r": root, "p": path, "d": content is None}
+    if content is not None:
+        expected[f"{kept}/{path}"] = content
+
+
+for path, content in (("a.txt", b"a"), ("days/Day 1.txt", b"first"), ("days/empty", None), (".hidden", b"h")):
+    add(1001, "Trip 1.5", "Trip 1.5", path, content)
+for n in range(300):
+    add(1002, "Trip 1.5", "Trip 1.5 2", f"small/{n}.txt", str(n).encode())
+small = []      # when the small files were asked for
 began, paired, accepted, over, logged = (threading.Event() for _ in range(5))
 begun = time.monotonic()
 waiting = dict(files)
@@ -46,6 +64,8 @@ class PC(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def allowed(self, key):
+        if self.headers.get("WinDrop-Folders") != "1":
+            problems.append("doesn't say that it can take folders")
         if self.headers.get("Authorization") == token(key):
             return True
         problems.append("wrong token for " + self.path)
@@ -87,12 +107,16 @@ class PC(BaseHTTPRequestHandler):
             return self.reply(403)
         if self.path == "/list":
             lists.append(len(waiting))
-            self.reply(200, {"files": [{"i": i, "n": n, "b": len(d)} for i, (n, d) in waiting.items()]})
+            self.reply(200, {"files": [{"i": i, "n": n, "b": len(d), **places.get(i, {})} for i, (n, d) in waiting.items()]})
             if not waiting:
                 over.set()
             return
         i = int(self.path.split("/")[-1])
         data = files[i][1]
+        if i in places:
+            small.append(time.monotonic())
+            if places[i]["d"]:
+                problems.append("asked for an empty folder")
         start = 0
         if (self.headers.get("Range") or "").startswith("bytes="):
             start = int(self.headers["Range"][6:].split("-")[0])
@@ -144,7 +168,7 @@ def offer(**values):
 with open(der, "rb") as f:
     write("code", "windrop://pair?d=" + base64.urlsafe_b64encode(once + hashlib.sha256(f.read()).digest()).decode().rstrip("="))
 write("pair", offer(o="pair", v="pair"))
-write("files", offer(o="files", v="files", k="file", c=len(files), b=sum(len(d) for _, d in files.values()), n=""))
+write("files", offer(o="files", v="files", k="item", c=8, b=sum(len(d) for _, d in files.values()), n=""))
 write("expected", "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in expected.items()))
 note("READY")
 
@@ -158,5 +182,5 @@ if 20_000_000 not in resumed:
 if len(lists) > 3:
     problems.append("asked for the list too often")
 pause = max((b - a for a, b in zip(asked, asked[1:])), default=0)
-print(f"RESULT lists with {lists} files, longest pause {pause:.1f} s, slow {slow}, resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
+print(f"RESULT {len(small)} small files in {small[-1] - small[0] if small else 0:.1f} s, lists with {lists} files, longest pause {pause:.1f} s, slow {slow}, resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
 sys.exit(1 if problems else 0)

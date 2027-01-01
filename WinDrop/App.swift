@@ -47,12 +47,24 @@ struct MainView: View {
                 editing = .inactive
             }
         } message: {
-            Text("This can't be undone.")
+            Text(model.files.contains { $0.isFolder && doomed.contains($0.name) } ? "Everything in the folder is deleted too. This can't be undone." : "This can't be undone.")
         }
     }
 
     private var question: String {
-        doomed.count == 1 ? "Delete \u{201C}\(doomed.first ?? "")\u{201D} from this iPhone?" : "Delete \(doomed.count) files from this iPhone?"
+        if doomed.count == 1 { return "Delete \u{201C}\(doomed.first ?? "")\u{201D} from this iPhone?" }
+        let kind = words(model.files.filter { doomed.contains($0.name) })
+        return "Delete \(doomed.count) \(kind) from this iPhone?"
+    }
+
+    private func words(_ files: [Stored]) -> String {
+        let some = files.contains(where: \.isFolder) ? "item" : "file"
+        return files.count == 1 ? some : some + "s"
+    }
+
+    private var total: String {
+        let bytes = model.files.reduce(Int64(0)) { $0 + $1.size }
+        return "\(model.files.count) \(words(model.files)), \(size(bytes))"
     }
 
     private func ask(_ names: Set<String>) {
@@ -98,7 +110,7 @@ struct MainView: View {
                 } header: {
                     Text("Received")
                 } footer: {
-                    Text("\(model.files.count) \(model.files.count == 1 ? "file" : "files"), \(size(model.files.reduce(0) { $0 + $1.size }))")
+                    Text(total)
                 }
             }
         }
@@ -146,19 +158,20 @@ struct MainView: View {
         }
     }
 
-    /// Opens the file, except while several are being chosen.
+    /// Opens the file, or the folder in the Files app, except while several are being chosen.
     @ViewBuilder private func row(_ file: Stored) -> some View {
         let label = LabeledContent {
             Text(size(file.size))
         } label: {
-            Label(file.name, systemImage: "doc").foregroundStyle(Color.primary).lineLimit(1)
+            Label(file.name, systemImage: file.isFolder ? "folder" : "doc").foregroundStyle(Color.primary).lineLimit(1)
         }
         if editing.isEditing {
             label
         } else {
             Button {
                 // It may have been moved in the Files app meanwhile.
-                if FileManager.default.fileExists(atPath: file.place.path) { preview = file.place } else { model.refresh() }
+                guard FileManager.default.fileExists(atPath: file.place.path) else { return model.refresh() }
+                if file.isFolder { model.openFolder(file.name) } else { preview = file.place }
             } label: { label }
         }
     }

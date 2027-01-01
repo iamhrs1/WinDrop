@@ -73,6 +73,7 @@ final class Web: NSObject, URLSessionDownloadDelegate {
         guard let url = URL(string: "https://\(offer.a)/\(path)") else { return nil }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("1", forHTTPHeaderField: "WinDrop-Folders")      // otherwise the PC packs folders
         return request
     }
 

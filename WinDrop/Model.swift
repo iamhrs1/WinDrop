@@ -14,7 +14,7 @@ struct Offer: Codable, Equatable {
     var what: String {
         let kind = k ?? "file", count = c ?? 1
         if count != 1 { return "\(count) \(kind)s" }
-        return kind == "file" ? n.flatMap { $0.isEmpty ? nil : $0 } ?? "a file" : "a \(kind)"
+        return kind == "file" || kind == "folder" ? n.flatMap { $0.isEmpty ? nil : $0 } ?? "a \(kind)" : "a \(kind)"
     }
     var size: String { ByteCountFormatter.string(fromByteCount: b ?? 0, countStyle: .file) }
 }
@@ -24,6 +24,11 @@ struct Listed: Codable, Equatable {
     let i: Int
     let n: String
     let b: Int64
+    // If it belongs to a folder: the number and name of that, the place in it, and whether this is only an empty folder.
+    var f: Int?
+    var r: String?
+    var p: String?
+    var d: Bool?
 }
 
 /// Takes an offer from the pop-up to the finished files.
@@ -40,7 +45,12 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         var got: Int64 = 0          // bytes of the files before it
         var total: Int64 = 0
         var saved: [Int: String] = [:]
+        /// Files of folders that are here, and the names the folders got.
+        var parts: Set<Int> = []
+        var folders: [Int: String] = [:]
         var failed: [Int: String] = [:]
+
+        func has(_ number: Int) -> Bool { saved[number] != nil || parts.contains(number) }
     }
     private struct Answer: Encodable { let o, e: String }
     private struct Done: Encodable { let o: String; let i: Int; let x: String? }
@@ -63,12 +73,21 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private var pairing: Pairing?
     private var radio: Radio?
     private var web: Web?
-    private var job: Job? { didSet { save() } }
+    private var job: Job? {
+        didSet {
+            // With thousands of small files writing it every time would take longer than receiving them. What gets lost in
+            // that second the PC knows already.
+            if let old = oldValue, let job, old.offer.o == job.offer.o, old.accepted == job.accepted, old.resume == job.resume, old.folders == job.folders { saveSoon() } else { save() }
+        }
+    }
+    private var saving = false
     /// A question to the PC, a download or saving is under way.
     private var busy = false
     /// The files after the current one, as the PC last listed them.
     private var queue: [Listed] = []
     private var refreshing = false
+    /// Looks into the folder and deletes, which takes a moment with large folders.
+    private let keeper = DispatchQueue(label: "folder", qos: .userInitiated)
     private var lastContact: Date?
     private var acceptedAt = Date.distantPast
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -311,10 +330,10 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         }
         guard let next = files.first else { return complete() }
         // Already here, but the PC hasn't heard of it.
-        if job.saved[next.i] != nil { return report(next, problem: nil) }
+        if job.has(next.i) { return report(next, problem: nil) }
         if let problem = job.failed[next.i] { return report(next, problem: problem) }
         // The others follow without asking again, which saves time with many small files.
-        queue = files.dropFirst().filter { job.saved[$0.i] == nil && job.failed[$0.i] == nil }
+        queue = files.dropFirst().filter { !job.has($0.i) && job.failed[$0.i] == nil }
         job.total = job.got + next.b + queue.reduce(0) { $0 + $1.b }
         self.job = job
         begin(next)
@@ -324,13 +343,17 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         guard var job else { return }
         (job.file, job.resume) = (file, nil)
         self.job = job
+        if file.d == true {
+            do { try keep(nil, file) } catch { return failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
+            return report(file, problem: nil)
+        }
         guard Storage.hasRoom(for: file.b) else { return failed(file, "Not enough space on the iPhone") }
         download(file)
     }
 
     private func download(_ file: Listed) {
         guard let job else { return }
-        (activity, detail) = ("Receiving \(file.n)", nil)
+        (activity, detail) = ("Receiving \(file.r ?? file.n)", file.r == nil ? nil : file.n)
         web?.download(job.offer, file, resume: job.resume)
     }
 
@@ -348,10 +371,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         case .success(let place):
             lastContact = .now
             do {
-                var now = job
-                now.saved[file.i] = try Storage.keep(place, file.n)
-                now.got += file.b
-                self.job = now
+                try keep(place, file)
                 refreshSoon()
                 report(file, problem: nil)
             } catch { failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
@@ -367,6 +387,23 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             Log.shared.add("broke off (\((error as NSError).code)), \(self.job?.resume == nil ? "from the start" : "goes on"), \(state)")
             later(error)
         }
+    }
+
+    /// Puts what has arrived where it belongs.
+    private func keep(_ place: URL?, _ file: Listed) throws {
+        guard var now = job else { return }
+        if let number = file.f {
+            if now.folders[number] == nil {
+                now.folders[number] = try Storage.newFolder(file.r ?? "Folder")
+                job = now       // at once, or the next file would make another one
+            }
+            try Storage.keep(place, at: file.p ?? file.n, in: now.folders[number]!)
+            now.parts.insert(file.i)
+        } else if let place {
+            now.saved[file.i] = try Storage.keep(place, file.n)
+        }
+        now.got += file.b
+        job = now
     }
 
     private func failed(_ file: Listed, _ why: String) {
@@ -406,14 +443,16 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     }
 
     private func arrived(_ job: Job, _ why: String) -> String {
-        job.saved.isEmpty ? why : "\(job.saved.count) arrived. \(why)"
+        let count = job.saved.count + job.parts.count
+        return count == 0 ? why : "\(count) \(count == 1 ? "file" : "files") arrived. \(why)"
     }
 
     private func complete() {
         guard let job else { return }
         func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
         var parts: [String] = []
-        if let one = job.saved.values.first { parts.append("\(job.saved.count == 1 ? one : count(job.saved.count, job.offer.k ?? "file")) saved to Files") }
+        let here = Array(job.saved.values) + Array(job.folders.values)
+        if let one = here.first { parts.append("\(here.count == 1 ? one : count(here.count, job.folders.isEmpty ? job.offer.k ?? "file" : "item")) saved to Files") }
         if !job.failed.isEmpty { parts.append("\(count(job.failed.count, "file")) not saved") }
         close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "))
     }
@@ -463,7 +502,12 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     // MARK: What has arrived
 
     /// Looks what is in the folder now.
-    func refresh() { files = Storage.all() }
+    func refresh() {
+        keeper.async {
+            let now = Storage.all()
+            DispatchQueue.main.async { self.files = now }
+        }
+    }
 
     /// At most once a second, because many small files can arrive in that time.
     private func refreshSoon() {
@@ -475,16 +519,25 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         }
     }
 
-    func delete(_ names: Set<String>) {
-        for name in names {
-            do { try Storage.delete(name) } catch { Log.shared.add("not deleted: \(error.localizedDescription)") }
+    func delete(_ names: Set<String>, done: @escaping () -> Void = {}) {
+        files.removeAll { names.contains($0.name) }
+        keeper.async {
+            var problems: [String] = []
+            for name in names {
+                do { try Storage.delete(name) } catch { problems.append(error.localizedDescription) }
+            }
+            let now = Storage.all()
+            DispatchQueue.main.async { [problems] in
+                for problem in problems { Log.shared.add("not deleted: \(problem)") }
+                self.files = now
+                done()
+            }
         }
-        refresh()
     }
 
-    /// Shows the folder in the Files app.
-    func openFolder() {
-        guard let link = Storage.link else { return }
+    /// Shows the folder in the Files app, or one that is inside it.
+    func openFolder(_ name: String? = nil) {
+        guard let link = Storage.link(to: name) else { return }
         UIApplication.shared.open(link) { opened in
             Log.shared.add("folder opened: \(opened)")
             if !opened { self.detail = "Open the Files app and choose On My iPhone, then WinDrop." }
@@ -521,7 +574,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         return UIApplication.shared.isProtectedDataAvailable ? app : app + ", locked"
     }
 
+    private func saveSoon() {
+        guard !saving else { return }
+        saving = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self.saving { self.save() } }
+    }
+
     private func save() {
+        saving = false
         UserDefaults.standard.set(job.flatMap { try? JSONEncoder().encode($0) }, forKey: "share")
     }
 
@@ -531,11 +591,10 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// Checks/pc.py plays the PC. The offers come from the command line: first to connect, then files, accepted at once.
     private func startCheck() {
         if let names = UserDefaults.standard.string(forKey: "delete") {
-            let before = files.count
-            delete(Set(names.split(separator: "/").map(String.init)))
-            Log.shared.add("files before \(before), now \(files.count)")
+            let before = Storage.all().count
+            delete(Set(names.split(separator: "/").map(String.init))) { Log.shared.add("files before \(before), now \(self.files.count)") }
         }
-        if UserDefaults.standard.bool(forKey: "folder") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openFolder() } }
+        if let name = UserDefaults.standard.string(forKey: "folder") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openFolder(name) } }
         guard let code = UserDefaults.standard.string(forKey: "code"), let url = URL(string: code), let once = Pairing(url), let offer = checkOffer("pair") else { return }
         Log.shared.add("calculates like the PC: \(Pairing.calculatesLikeThePC)")
         connecting = true

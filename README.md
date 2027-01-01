@@ -2,6 +2,6 @@
 
 Receives files from a Windows PC the way AirDrop does: Bluetooth announces a share, a pop-up asks, and the files come over Wi-Fi. Everything is kept in its folder in the Files app. It works with the WinDrop program on the PC, which is connected once by scanning a code.
 
-The app lists what is in its folder. Swipe a file to the left, hold it, or use Select to delete; *Open folder in Files* shows the folder in the Files app.
+Folders arrive as folders, file by file. The app lists what is in its folder. Swipe a file to the left, hold it, or use Select to delete; *Open folder in Files* shows the folder in the Files app.
 
 The workflow builds an unsigned IPA, which has to be signed before an iPhone accepts it, and lets the app receive files in a simulator from a stand-in for the PC (`Checks/pc.py`).
