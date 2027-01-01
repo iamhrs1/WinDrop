@@ -79,14 +79,14 @@ struct MainView: View {
                             LabeledContent {
                                 Text(item.inPhotos ? "Photos" : "Files")
                             } label: {
-                                Label(item.name, systemImage: item.inPhotos ? "photo" : "doc").foregroundStyle(Color.primary).lineLimit(1)
+                                Label(item.name, systemImage: "doc").foregroundStyle(Color.primary).lineLimit(1)
                             }
                         }
                     }
                 } header: {
                     Text("Received")
                 } footer: {
-                    Text("Files are in the Files app, under On My iPhone, WinDrop.")
+                    Text("Everything is in the Files app, under On My iPhone, WinDrop.")
                 }
             }
         }

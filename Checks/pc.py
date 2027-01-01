@@ -1,6 +1,6 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
 Connects the app, then shares a photo, a large file that is broken off once in the middle, two documents with the same
-name and a broken picture. What should be in the Files app afterwards is written to <folder>/expected.
+name and a damaged picture. What should be in the Files app afterwards is written to <folder>/expected.
 Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <photo.jpg> <folder>"""
 import base64, hashlib, hmac, json, os, random, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,8 +11,7 @@ once, lasting = os.urandom(16), os.urandom(16)
 noise = random.Random(1)
 with open(photo, "rb") as f:
     files = {1: ("Photo Ä.jpg", f.read()), 2: ("Big.bin", noise.randbytes(40_000_000)), 3: ("Report.txt", b"one"), 4: ("Report.txt", b"two"), 5: ("Broken.jpg", b"not a picture")}
-expected = {"Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1]}
-places = {1: "photos", 2: "files", 3: "files", 4: "files", 5: "files"}
+expected = {"Photo Ä.jpg": files[1][1], "Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1]}
 began, paired, accepted, over, logged = (threading.Event() for _ in range(5))
 begun = time.monotonic()
 waiting = dict(files)
@@ -68,7 +67,7 @@ class PC(BaseHTTPRequestHandler):
                 accepted.set()
         elif self.path == "/done":
             waiting.pop(body["i"], None)
-            if body.get("x") or body.get("w") != places[body["i"]]:
+            if body.get("x"):
                 problems.append(f"{files[body['i']][0]}: {body}")
         elif self.path == "/log":
             for line in body["lines"]:

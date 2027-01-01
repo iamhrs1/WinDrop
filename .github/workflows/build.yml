@@ -41,7 +41,7 @@ jobs:
           lipo -archs "$app/WinDrop" | grep -qw arm64
           plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q bluetooth-central
           plutil -extract CFBundleURLTypes xml1 -o - "$app/Info.plist" | grep -q windrop
-          for text in CFBundleDisplayName CFBundleIdentifier NSLocalNetworkUsageDescription NSBluetoothAlwaysUsageDescription NSPhotoLibraryAddUsageDescription UIFileSharingEnabled; do
+          for text in CFBundleDisplayName CFBundleIdentifier NSLocalNetworkUsageDescription NSBluetoothAlwaysUsageDescription UIFileSharingEnabled; do
             plutil -extract "$text" raw "$app/Info.plist"
           done
           mkdir -p build/ipa/Payload
@@ -82,7 +82,6 @@ jobs:
           codesign -d --entitlements - build/xcode/Release-iphonesimulator/WinDrop.app >> build/app.txt 2>&1 || true
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/xcode/Release-iphonesimulator/WinDrop.app
-          xcrun simctl privacy "$device" grant photos-add $app
           sips -s format jpeg WinDrop/Assets.xcassets/AppIcon.appiconset/icon.png --out build/photo.jpg >/dev/null
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=WinDrop -days 30 -keyout build/key.pem -out build/cert.pem 2>/dev/null
           openssl x509 -in build/cert.pem -outform der -out build/cert.der

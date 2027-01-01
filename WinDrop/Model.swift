@@ -1,4 +1,3 @@
-import Photos
 import UIKit
 import UserNotifications
 
@@ -44,7 +43,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         var failed: [Int: String] = [:]
     }
     private struct Answer: Encodable { let o, e: String }
-    private struct Done: Encodable { let o: String; let i: Int; let x, w: String? }
+    private struct Done: Encodable { let o: String; let i: Int; let x: String? }
     private struct Lines: Encodable { let lines: [String] }
     private struct Files: Decodable { let files: [Listed] }
     private struct NewKey: Decodable { let key: Data }
@@ -124,7 +123,6 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             DispatchQueue.main.async {
                 var missing: [String] = []
                 if settings.authorizationStatus != .authorized || settings.alertSetting != .enabled { missing.append("Allow notifications, or no pop-up can appear") }
-                if PHPhotoLibrary.authorizationStatus(for: .addOnly) != .authorized { missing.append("Allow adding to Photos, or photos go to the Files app") }
                 if let problem = self.radio?.problem { missing.append(problem) }
                 self.missing = self.paired ? missing : []
             }
@@ -141,9 +139,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         (connecting, trouble, activity, detail) = (true, nil, "Connecting to your PC", "Allow everything iOS asks for.")
         // iOS asks for each permission in turn, and only while the app is open.
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in
-                DispatchQueue.main.async { self.use(once) }
-            }
+            DispatchQueue.main.async { self.use(once) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
             guard self.connecting, self.pairing == once || self.pairing == Pairing.load() else { return }
@@ -307,8 +303,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         }
         guard let next = files.first else { return complete() }
         // Already here, but the PC hasn't heard of it.
-        if let place = job.saved[next.i] { return report(next, where: place.inPhotos ? "photos" : "files", problem: nil) }
-        if let problem = job.failed[next.i] { return report(next, where: nil, problem: problem) }
+        if job.saved[next.i] != nil { return report(next, problem: nil) }
+        if let problem = job.failed[next.i] { return report(next, problem: problem) }
         (job.file, job.resume) = (next, nil)
         job.total = job.got + files.reduce(0) { $0 + $1.b }
         self.job = job
@@ -335,18 +331,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         switch result {
         case .success(let place):
             lastContact = .now
-            Storage.keep(place, file.n) { result in
-                guard self.job?.offer.o == job.offer.o else { return }
-                switch result {
-                case .success(let received):
-                    self.job?.saved[file.i] = received
-                    self.job?.got += file.b
-                    self.history.insert(received, at: 0)
-                    self.saveHistory()
-                    self.report(file, where: received.inPhotos ? "photos" : "files", problem: nil)
-                case .failure(let error): self.failed(file, "The iPhone couldn't save it: \(error.localizedDescription)")
-                }
-            }
+            do {
+                let received = try Storage.keep(place, file.n)
+                self.job?.saved[file.i] = received
+                self.job?.got += file.b
+                history.insert(received, at: 0)
+                saveHistory()
+                report(file, problem: nil)
+            } catch { failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
         case .failure(let error as Web.Refused) where error.status == 404:      // gone on the PC, which knows it
             self.job?.file = nil
             self.job?.resume = nil
@@ -364,14 +356,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private func failed(_ file: Listed, _ why: String) {
         Log.shared.add("not saved: \(why)")
         job?.failed[file.i] = why
-        report(file, where: nil, problem: why)
+        report(file, problem: why)
     }
 
-    private func report(_ file: Listed, where place: String?, problem: String?) {
+    private func report(_ file: Listed, problem: String?) {
         guard let job else { return }
         self.job?.file = nil
         self.job?.resume = nil
-        web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem, w: place)) { result in
+        web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem)) { result in
             guard self.job?.offer.o == job.offer.o else { return }
             if case .failure(let error) = result { return self.later(error) }
             self.busy = false
@@ -400,11 +392,9 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     private func complete() {
         guard let job else { return }
-        let photos = job.saved.values.filter(\.inPhotos).count, files = job.saved.count - photos
         func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
         var parts: [String] = []
-        if photos > 0 { parts.append("\(count(photos, job.offer.k == "video" && files == 0 ? "video" : "photo")) saved to Photos") }
-        if files > 0 { parts.append(files == 1 && photos == 0 ? "\(job.saved.values.first!.name) saved to Files" : "\(count(files, "file")) saved to Files") }
+        if let one = job.saved.values.first { parts.append("\(job.saved.count == 1 ? one.name : count(job.saved.count, job.offer.k ?? "file")) saved to Files") }
         if !job.failed.isEmpty { parts.append("\(count(job.failed.count, "file")) not saved") }
         close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "))
     }
