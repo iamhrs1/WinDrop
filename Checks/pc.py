@@ -16,7 +16,7 @@ places = {1: "photos", 2: "files", 3: "files", 4: "files", 5: "files"}
 began, paired, accepted, over, logged = (threading.Event() for _ in range(5))
 begun = time.monotonic()
 waiting = dict(files)
-broken, resumed, problems = [], [], []
+broken, resumed, problems, asked, slow = [], [], [], [], []
 
 
 def token(key):
@@ -73,6 +73,8 @@ class PC(BaseHTTPRequestHandler):
         elif self.path == "/log":
             for line in body["lines"]:
                 print("PHONE " + line, flush=True)
+                if " slow: " in line:
+                    slow.append(line)
                 if "calculates like the PC: false" in line:
                     problems.append("the app calculates differently from the PC")
             logged.set()
@@ -112,6 +114,7 @@ class PC(BaseHTTPRequestHandler):
         self.wfile.write(data[start:])
 
     def log_message(self, text, *values):
+        asked.append(time.monotonic())
         note(text % values)
 
 
@@ -152,5 +155,6 @@ for event, seconds, text in ((began, 360, "the app never started"), (paired, 30,
         break
 if 20_000_000 not in resumed:
     problems.append("the broken download didn't go on where it stopped")
-print(f"RESULT resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
+pause = max((b - a for a, b in zip(asked, asked[1:])), default=0)
+print(f"RESULT longest pause {pause:.1f} s, slow {slow}, resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
 sys.exit(1 if problems else 0)
