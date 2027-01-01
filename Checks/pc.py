@@ -1,20 +1,26 @@
 """Plays the PC, so that the iPhone app can be checked in the simulator, which has no Bluetooth.
-Offers a photo and two made-up files: "live" is broken off once in the middle, "ios" is left to iOS's own download.
-Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <photo.jpg> <folder for the start values>"""
+Connects the app, then shares a photo, a large file that is broken off once in the middle, two documents with the same
+name and a broken picture. What should be in the Files app afterwards is written to <folder>/expected.
+Usage: pc.py <certificate.pem> <key.pem> <certificate.der> <photo.jpg> <folder>"""
 import base64, hashlib, hmac, json, os, random, socketserver, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 certificate, private, der, photo, folder = sys.argv[1:]
 PORT = 8791
-key = os.urandom(16)
-token = hmac.new(key, b"token", hashlib.sha256).hexdigest().upper()
-noise = random.Random(1).randbytes(40_000_000)
+once, lasting = os.urandom(16), os.urandom(16)
+noise = random.Random(1)
 with open(photo, "rb") as f:
-    offers = {"live": noise, "ios": noise, "photo": f.read()}
-finished = {o: threading.Event() for o in offers}
-heard = {o: threading.Event() for o in offers}
+    files = {1: ("Photo Ä.jpg", f.read()), 2: ("Big.bin", noise.randbytes(40_000_000)), 3: ("Report.txt", b"one"), 4: ("Report.txt", b"two"), 5: ("Broken.jpg", b"not a picture")}
+expected = {"Big.bin": files[2][1], "Report.txt": b"one", "Report 2.txt": b"two", "Broken.jpg": files[5][1]}
+places = {1: "photos", 2: "files", 3: "files", 4: "files", 5: "files"}
+began, paired, accepted, over, logged = (threading.Event() for _ in range(5))
 begun = time.monotonic()
-broken, resumed, problems, said = [], [], [], []
+waiting = dict(files)
+broken, resumed, problems = [], [], []
+
+
+def token(key):
+    return "Bearer " + hmac.new(key, b"token", hashlib.sha256).hexdigest().upper()
 
 
 def note(text):
@@ -31,54 +37,66 @@ class PC(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def allowed(self):
-        if self.headers.get("Authorization") == "Bearer " + token:
+    def allowed(self, key):
+        if self.headers.get("Authorization") == token(key):
             return True
-        problems.append("wrong token")
+        problems.append("wrong token for " + self.path)
         self.reply(401)
         return False
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if not self.allowed():
+        began.set()
+        if not self.allowed(once if self.path == "/pair" else lasting):
             return
+        if self.path == "/pair":
+            return self.reply(200, {"key": base64.b64encode(lasting).decode()})
+        if self.path == "/paired":
+            self.reply(204)
+            return paired.set()
         if self.path == "/answer":
-            said.append(body["o"] + " " + body["e"])
-            heard[body["o"]].set()
-            return self.reply(204)
-        problem = body.get("x") or (None if body.get("h") == hashlib.sha256(offers[body["o"]]).hexdigest() else "wrong content")
-        if problem:
-            problems.append(body["o"] + ": " + problem)
-        if body["o"] == "photo" and body.get("p") != "saved":
-            problems.append("photo: " + str(body.get("p")))
-        for line in body["log"]:
-            print("PHONE " + line, flush=True)
-            if "calculates like the PC: false" in line:
-                problems.append("the app calculates differently from the PC")
-        self.reply(200, {"problem": problem})
-        finished[body["o"]].set()
+            if body == {"o": "files", "e": "accepted"}:
+                accepted.set()
+        elif self.path == "/done":
+            waiting.pop(body["i"], None)
+            if body.get("x") or body.get("w") != places[body["i"]]:
+                problems.append(f"{files[body['i']][0]}: {body}")
+        elif self.path == "/log":
+            for line in body["lines"]:
+                print("PHONE " + line, flush=True)
+                if "calculates like the PC: false" in line:
+                    problems.append("the app calculates differently from the PC")
+            logged.set()
+        self.reply(204)
 
     def do_GET(self):
-        if not self.allowed():
+        if not self.allowed(lasting):
             return
-        offer = self.path.split("/")[-1]
-        data = offers[offer]
+        if not accepted.is_set():
+            problems.append("asked for files before accepting")
+            return self.reply(403)
+        if self.path == "/list":
+            self.reply(200, {"files": [{"i": i, "n": n, "b": len(d)} for i, (n, d) in waiting.items()]})
+            if not waiting:
+                over.set()
+            return
+        i = int(self.path.split("/")[-1])
+        data = files[i][1]
         start = 0
         if (self.headers.get("Range") or "").startswith("bytes="):
             start = int(self.headers["Range"][6:].split("-")[0])
-        if start:
             resumed.append(start)
         self.send_response(206 if start else 200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("ETag", '"' + offer + '"')
+        self.send_header("ETag", f'"mark{i}"')
         self.send_header("Last-Modified", "Wed, 01 Jan 2020 00:00:00 GMT")
         self.send_header("Content-Length", str(len(data) - start))
         if start:
             self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
         self.end_headers()
-        if offer == "live" and not broken:
-            broken.append(offer)
+        if i == 2 and not broken:
+            broken.append(i)
             self.wfile.write(data[: len(data) // 2])
             self.close_connection = True
             return
@@ -101,24 +119,29 @@ context.load_cert_chain(certificate, private)
 server.socket = context.wrap_socket(server.socket, server_side=True)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
+
+def write(name, text):
+    with open(os.path.join(folder, name), "w") as f:
+        f.write(text)
+
+
+def offer(**values):
+    return base64.b64encode(json.dumps({"a": f"127.0.0.1:{PORT}", **values}).encode()).decode()
+
+
 with open(der, "rb") as f:
-    pairing = key + hashlib.sha256(f.read()).digest()
-with open(os.path.join(folder, "code"), "w") as f:
-    f.write("windrop://pair?d=" + base64.urlsafe_b64encode(pairing).decode().rstrip("="))
-for o in offers:
-    offer = {"o": o, "a": f"127.0.0.1:{PORT}", "n": "Test.jpg" if o == "photo" else "Test.bin", "b": len(offers[o]), "v": "ios" if o == "ios" else "live"}
-    with open(os.path.join(folder, o), "w") as f:
-        f.write(base64.b64encode(json.dumps(offer).encode()).decode())
+    write("code", "windrop://pair?d=" + base64.urlsafe_b64encode(once + hashlib.sha256(f.read()).digest()).decode().rstrip("="))
+write("pair", offer(o="pair", v="pair"))
+write("files", offer(o="files", v="files", k="file", c=len(files), b=sum(len(d) for _, d in files.values()), n=""))
+write("expected", "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in expected.items()))
 note("READY")
 
-for o in offers:
-    # The first start in a new simulator can take minutes, so the time counts from the first sign of the app.
-    if not heard[o].wait(360):
-        problems.append(o + " never started")
-    elif not finished[o].wait(120):
-        problems.append(o + " never finished")
-    note("FINISHED " + o)
-if not any(resumed):
+# The first start in a new simulator can take minutes, so the time counts from the first sign of the app.
+for event, seconds, text in ((began, 360, "the app never started"), (paired, 30, "never connected"), (over, 120, "the share never finished"), (logged, 20, "the log never came")):
+    if not event.wait(seconds):
+        problems.append(text)
+        break
+if 20_000_000 not in resumed:
     problems.append("the broken download didn't go on where it stopped")
-print(f"RESULT resumed at {resumed}, said {said}, problems {problems}", flush=True)
+print(f"RESULT resumed at {resumed}, not fetched {list(waiting)}, problems {problems}", flush=True)
 sys.exit(1 if problems else 0)

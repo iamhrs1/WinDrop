@@ -2,19 +2,32 @@ import Photos
 import UIKit
 import UserNotifications
 
-/// What the PC wants to share, as it comes over Bluetooth.
+/// What the PC wants, as it comes over Bluetooth: to share files, or to connect after its code was scanned.
 struct Offer: Codable, Equatable {
     let o: String       // number of the offer
     let a: String       // the PC's address and port
-    let n: String       // file name
-    let b: Int64        // bytes
-    let v: String       // hello, live or ios
+    let v: String       // files or pair
+    var k: String?      // photo, video or file
+    var c: Int?         // how many
+    var b: Int64?       // bytes
+    var n: String?      // the name, if it is one file
 
-    var isPhoto: Bool { n.hasSuffix(".jpg") }
-    var size: String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
+    var what: String {
+        let kind = k ?? "file", count = c ?? 1
+        if count != 1 { return "\(count) \(kind)s" }
+        return kind == "file" ? n.flatMap { $0.isEmpty ? nil : $0 } ?? "a file" : "a \(kind)"
+    }
+    var size: String { ByteCountFormatter.string(fromByteCount: b ?? 0, countStyle: .file) }
 }
 
-/// Takes an offer from the pop-up to the finished file.
+/// A file the PC has ready.
+struct Listed: Codable, Equatable {
+    let i: Int
+    let n: String
+    let b: Int64
+}
+
+/// Takes an offer from the pop-up to the finished files.
 @MainActor
 final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = Model()
@@ -23,26 +36,41 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private struct Job: Codable {
         let offer: Offer
         var accepted = false
-        var resume: Data?
+        var file: Listed?           // arriving now
+        var resume: Data?           // where it goes on
+        var got: Int64 = 0          // bytes of the files before it
+        var total: Int64 = 0
+        var saved: [Int: Received] = [:]
+        var failed: [Int: String] = [:]
     }
-    private struct Answer: Encodable { let o, e, s: String; let v: String? }
-    private struct Report: Encodable { let o: String; let h, x, p: String?; let s: String; let log: [String] }
-    private struct Reply: Decodable { let problem: String? }
+    private struct Answer: Encodable { let o, e: String }
+    private struct Done: Encodable { let o: String; let i: Int; let x, w: String? }
+    private struct Lines: Encodable { let lines: [String] }
+    private struct Files: Decodable { let files: [Listed] }
+    private struct NewKey: Decodable { let key: Data }
 
     @Published private(set) var paired = false
-    @Published private(set) var activity = "Waiting for your PC"
+    @Published private(set) var connecting = false
+    /// An offer that waits for an answer.
+    @Published private(set) var question: Offer?
+    @Published private(set) var receiving = false
+    @Published private(set) var activity = "Ready"
+    @Published private(set) var detail: String?
     @Published private(set) var fraction: Double?
-    @Published private(set) var permissions: [(name: String, state: String, ok: Bool)] = []
+    @Published private(set) var trouble: String?
+    @Published private(set) var missing: [String] = []
+    @Published private(set) var history: [Received] = []
 
     private var pairing: Pairing?
     private var radio: Radio?
     private var web: Web?
     private var job: Job? { didSet { save() } }
-    private var downloading = false
-    private var finishing = false
+    /// A question to the PC, a download or saving is under way.
+    private var busy = false
+    private var lastContact: Date?
+    private var acceptedAt = Date.distantPast
     private var background = UIBackgroundTaskIdentifier.invalid
-    private var shownPercent = -1
-    private var afterDownloads: (() -> Void)?
+    private static let idle = "Choose Share on your PC, then WinDrop."
 
     // MARK: Starting
 
@@ -53,109 +81,142 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         center.setNotificationCategories([UNNotificationCategory(identifier: "offer", actions: [
             UNNotificationAction(identifier: "accept", title: "Accept"),
             UNNotificationAction(identifier: "decline", title: "Decline", options: .destructive),
-        ], intentIdentifiers: [], options: .customDismissAction)])
-
+        ], intentIdentifiers: [])])
         Log.shared.add("app started, \(state)")
-        if let data = UserDefaults.standard.data(forKey: "job") { job = try? JSONDecoder().decode(Job.self, from: data) }
-        if let saved = Pairing.load() { use(saved) }
-        checkPermissions()
+        detail = Self.idle
+        if let data = UserDefaults.standard.data(forKey: "history") { history = (try? JSONDecoder().decode([Received].self, from: data)) ?? [] }
+        if let data = UserDefaults.standard.data(forKey: "share") { job = try? JSONDecoder().decode(Job.self, from: data) }
+        if let saved = Pairing.load() {
+            paired = true
+            use(saved)
+            if job?.accepted == true { acceptedAt = .now; receiving = true; activity = "Receiving"; detail = nil; fetch() } else { question = job?.offer }
+        }
+        check()
         #if targetEnvironment(simulator)
         startCheck()
         #endif
     }
 
+    /// Opening the app also looks for the PC, in case the pop-up didn't come.
+    func opened() {
+        check()
+        if job == nil, !connecting { radio?.release() } else { fetch() }
+    }
+
     private func use(_ pairing: Pairing) {
-        // The same code again: only look for the PC anew.
-        if pairing == self.pairing {
-            radio?.release()
-            return
-        }
         radio?.stop()
         web?.close()
         self.pairing = pairing
-        paired = true
         web = Web(pairing: pairing, progress: { [weak self] in self?.progressed($0) }, ended: { [weak self] in self?.downloaded($0) })
-        web?.allTold = { [weak self] in
-            self?.afterDownloads?()
-            self?.afterDownloads = nil
-        }
         #if !targetEnvironment(simulator)
         radio = Radio(service: pairing.service,
-                      offered: { [weak self] in self?.offered($0, $1) },
+                      offered: { [weak self] in self?.offered($0) },
                       signalled: { [weak self] in self?.signalled() },
+                      gone: { [weak self] in self?.gone($0) },
+                      changed: { [weak self] in self?.check() },
                       log: { Log.shared.add($0) })
         #endif
-        if job?.accepted == true { fetch() }
     }
 
-    /// The code was scanned. iOS asks for each permission in turn, and all must be answered while the app is open.
-    func pair(_ url: URL) {
-        guard let new = Pairing(url) else { return Log.shared.add("this isn't a code from WinDrop") }
-        Log.shared.add("code scanned")
-        job = nil
-        UserDefaults.standard.removeObject(forKey: "pc")
-        activity = "Connecting to your PC"
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in
-                DispatchQueue.main.async {
-                    new.save()
-                    self.use(new)
-                    self.checkPermissions()
-                }
-            }
-        }
-    }
-
-    func checkPermissions() {
+    /// What iOS doesn't allow but WinDrop needs.
+    private func check() {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
-                let pop = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
-                let stays = settings.alertStyle == .alert
-                let photos = PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized
-                self.permissions = [
-                    ("Pop-ups", pop ? (stays ? "On, stay until answered" : "On, disappear by themselves") : "Off", pop),
-                    ("Adding to Photos", photos ? "On" : "Off", photos),
-                    ("Bluetooth", self.radio?.status ?? "Not started", self.radio.map { $0.status != "Off" && $0.status != "Not allowed" } ?? false),
-                ]
+                var missing: [String] = []
+                if settings.authorizationStatus != .authorized || settings.alertSetting != .enabled { missing.append("Allow notifications, or no pop-up can appear") }
+                if PHPhotoLibrary.authorizationStatus(for: .addOnly) != .authorized { missing.append("Allow adding to Photos, or photos go to the Files app") }
+                if let problem = self.radio?.problem { missing.append(problem) }
+                self.missing = self.paired ? missing : []
             }
         }
     }
 
-    /// iOS started the app because its own download made progress.
-    func downloadsMoved(_ done: @escaping () -> Void) {
-        Log.shared.add("iOS woke the app for its download")
-        afterDownloads = done
+    // MARK: Connecting a PC
+
+    /// The code was scanned. It holds a key that works only once; the PC then hands over the lasting one.
+    func pair(_ url: URL) {
+        guard let once = Pairing(url) else { trouble = "This code isn't from WinDrop."; return }
+        Log.shared.add("code scanned")
+        drop()
+        (connecting, trouble, activity, detail) = (true, nil, "Connecting to your PC", "Allow everything iOS asks for.")
+        // iOS asks for each permission in turn, and only while the app is open.
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in
+                DispatchQueue.main.async { self.use(once) }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            guard self.connecting, self.pairing == once || self.pairing == Pairing.load() else { return }
+            self.stopConnecting("Your PC wasn't found. Turn on Bluetooth on both, join the same Wi-Fi and scan the code again.")
+        }
+    }
+
+    /// The first request, for which iOS asks about the local network. Repeated until the person has answered that.
+    private func connect(_ offer: Offer, tries: Int = 40) {
+        guard connecting, let once = pairing else { return }
+        web?.ask(offer, "pair", ["hello": "iPhone"]) { result in
+            guard self.connecting, self.pairing == once else { return }
+            switch result {
+            case .success(let data):
+                guard let new = try? JSONDecoder().decode(NewKey.self, from: data), new.key.count == 16 else { return self.stopConnecting("Your PC has another version of WinDrop.") }
+                let lasting = Pairing(key: new.key, fingerprint: once.fingerprint)
+                self.use(lasting)
+                self.confirm(offer, lasting)
+            case .failure(let error):
+                if tries == 40 { Log.shared.add("connecting failed: \(error.localizedDescription)") }
+                if tries == 0 || error is Web.Refused { return self.stopConnecting("This didn't work. Make a new code on your PC and scan it. If iOS asked about the local network, allow it in Settings.") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.connect(offer, tries: tries - 1) }
+            }
+        }
+    }
+
+    private func confirm(_ offer: Offer, _ lasting: Pairing, tries: Int = 5) {
+        web?.ask(offer, "paired", ["hello": "iPhone"]) { result in
+            switch result {
+            case .success:
+                lasting.save()
+                Log.shared.add("connected")
+                (self.paired, self.connecting, self.activity, self.detail) = (true, false, "Connected to your PC", Self.idle)
+                UserDefaults.standard.set(offer.o, forKey: "last")
+                self.check()
+                #if targetEnvironment(simulator)
+                self.checkNext()
+                #endif
+            case .failure(let error):
+                if tries == 0 || error is Web.Refused { return self.stopConnecting("This didn't work. Make a new code on your PC and scan it.") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.confirm(offer, lasting, tries: tries - 1) }
+            }
+        }
+    }
+
+    private func stopConnecting(_ why: String) {
+        Log.shared.add("not connected: \(why)")
+        (connecting, trouble) = (false, why)
+        (activity, detail) = (paired ? "Not connected to the new PC" : "Ready", why)
+        if let old = Pairing.load() { use(old) } else { radio?.stop(); radio = nil }
     }
 
     // MARK: The offer
 
-    private func offered(_ box: Data, _ way: String) {
+    private func offered(_ box: Data) {
         guard let text = pairing?.open(box), let offer = try? JSONDecoder().decode(Offer.self, from: text) else {
             return Log.shared.add("an offer that isn't from this PC")
         }
-        take(offer, way)
+        take(offer)
     }
 
-    private func take(_ offer: Offer, _ way: String) {
+    private func take(_ offer: Offer) {
+        if offer.v == "pair" { if connecting, !busyConnecting { busyConnecting = true; connect(offer) }; return }
         if offer.o == UserDefaults.standard.string(forKey: "last") { return }     // already finished or declined
-        if offer.o == job?.offer.o {
-            if job?.accepted == true { fetch() }
-            return
-        }
-        Log.shared.add("offer \(offer.o): \(offer.n), \(offer.size), noticed by \(way), \(state)")
+        if offer.o == job?.offer.o { return fetch() }
+        Log.shared.add("offer \(offer.o): \(offer.c ?? 0) \(offer.k ?? ""), \(offer.size), \(state)")
         stayAwake()
+        drop()
         job = Job(offer: offer)
-        (downloading, finishing, fraction, shownPercent) = (false, false, nil, -1)
-
-        if offer.v == "hello" {
-            tell("shown", way)
-            tell("accepted")
-            finish(hash: nil, photos: nil, problem: nil)     // the first request, for which iOS asks about the local network
-            return
-        }
+        question = offer
         let note = UNMutableNotificationContent()
-        note.title = offer.isPhoto ? "Your PC wants to share a photo" : "Your PC wants to share a file"
-        note.body = offer.isPhoto ? offer.size : "\(offer.n), \(offer.size)"
+        note.title = "Your PC wants to share \(offer.what)"
+        note.body = offer.size
         note.sound = .default
         note.categoryIdentifier = "offer"
         note.userInfo = ["offer": offer.o]
@@ -163,196 +224,253 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         center.removeAllDeliveredNotifications()
         center.add(UNNotificationRequest(identifier: "offer", content: note, trigger: nil)) { error in
             DispatchQueue.main.async {
-                if let error { return Log.shared.add("no pop-up: \(error.localizedDescription)") }
-                Log.shared.add("pop-up shown")
-                self.tell("shown", way)
+                if let error { Log.shared.add("no pop-up: \(error.localizedDescription)") }
+                self.tell("shown")
             }
         }
-        activity = "Your PC wants to share \(offer.n)"
     }
+    private var busyConnecting = false { didSet { if busyConnecting { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.busyConnecting = false } } } }
 
+    /// While the app is open it asks by itself.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        done([.banner, .list, .sound])
+        done(notification.request.identifier == "offer" ? [.sound] : [])
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let (action, number) = (response.actionIdentifier, response.notification.request.content.userInfo["offer"] as? String)
         DispatchQueue.main.async {
-            if let number { self.answered(action, number) }
+            if let number, number == self.question?.o {
+                if action == "decline" { self.decline() } else { self.accept() }
+            }
             done()
         }
     }
 
-    private func answered(_ action: String, _ number: String) {
-        guard let offer = job?.offer, offer.o == number else { return Log.shared.add("an old pop-up was answered") }
+    func accept() {
+        guard job != nil, question != nil else { return }
+        Log.shared.add("accepted, \(state)")
         stayAwake()
-        switch action {
-        case "accept", UNNotificationDefaultActionIdentifier:
-            Log.shared.add("accepted by \(action == "accept" ? "button" : "tap"), \(state)")
-            job?.accepted = true
-            tell("accepted")
-            fetch()
-        case "decline":
-            Log.shared.add("declined")
-            tell("declined")
-            close(offer, "Declined")
-        default:
-            Log.shared.add("pop-up swiped away")
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["offer"])
+        job?.accepted = true
+        (question, receiving, activity, detail, lastContact, acceptedAt) = (nil, true, "Receiving", nil, nil, .now)
+        if radio?.canAnswer == true { tell("accepted") }
+        fetch()
+    }
+
+    func decline() {
+        guard question != nil else { return }
+        Log.shared.add("declined")
+        tell("declined")
+        close("Declined", notify: false)
+    }
+
+    func stop() {
+        guard receiving else { return }
+        Log.shared.add("stopped")
+        tell("stopped")
+        close("Stopped", notify: false)
+    }
+
+    /// The PC has ended the share, or (`surely` false) is out of reach.
+    private func gone(_ surely: Bool) {
+        guard let offer = question else { return }
+        stayAwake()
+        DispatchQueue.main.asyncAfter(deadline: .now() + (surely ? 0.5 : 12)) {
+            guard self.question == offer, self.radio?.canAnswer != true else { return }
+            self.close("Your PC no longer shares \(offer.what)", notify: false)
         }
     }
 
-    // MARK: The file
+    // MARK: The files
 
     /// Starts or goes on. Harmless if it is already running.
     private func fetch() {
-        guard let job, job.accepted, !downloading, !finishing else { return }
-        if job.offer.v == "hello" { return finish(hash: nil, photos: nil, problem: nil) }
-        downloading = true
-        Log.shared.add("download \(job.resume == nil ? "starts" : "goes on"), \(state)")
-        activity = "Receiving \(job.offer.n)"
-        web?.download(job.offer, resume: job.resume)
+        guard let job, job.accepted, !busy else { return }
+        busy = true
+        if let file = job.file, job.resume != nil { return download(file) }
+        web?.ask(job.offer, "answer", Answer(o: job.offer.o, e: "accepted")) { result in
+            guard self.job?.offer.o == job.offer.o else { return }
+            if case .failure(let error) = result { return self.later(error) }
+            self.web?.ask(job.offer, "list", nil as String?) { self.listed(job.offer, $0) }
+        }
+    }
+
+    private func listed(_ offer: Offer, _ result: Result<Data, Error>) {
+        guard var job, job.offer.o == offer.o else { return }
+        let files: [Listed]
+        switch result {
+        case .failure(let error): return later(error)
+        case .success(let data):
+            lastContact = .now
+            guard let list = try? JSONDecoder().decode(Files.self, from: data) else { return close("Your PC has another version of WinDrop") }
+            files = list.files
+        }
+        guard let next = files.first else { return complete() }
+        // Already here, but the PC hasn't heard of it.
+        if let place = job.saved[next.i] { return report(next, where: place.inPhotos ? "photos" : "files", problem: nil) }
+        if let problem = job.failed[next.i] { return report(next, where: nil, problem: problem) }
+        (job.file, job.resume) = (next, nil)
+        job.total = job.got + files.reduce(0) { $0 + $1.b }
+        self.job = job
+        guard Storage.hasRoom(for: next.b) else { return failed(next, "Not enough space on the iPhone") }
+        download(next)
+    }
+
+    private func download(_ file: Listed) {
+        guard let job else { return }
+        (activity, detail) = ("Receiving \(file.n)", nil)
+        web?.download(job.offer, file, resume: job.resume)
     }
 
     private func progressed(_ bytes: Int64) {
-        guard let offer = job?.offer, offer.b > 0 else { return }
-        let percent = Int(bytes * 100 / offer.b)
-        guard percent != shownPercent else { return }
-        if percent / 25 > max(shownPercent, 0) / 25 { Log.shared.add("\(percent)%, \(state)") }
-        shownPercent = percent
-        fraction = Double(bytes) / Double(offer.b)
+        guard let job, job.total > 0 else { return }
+        lastContact = .now
+        let now = Double(job.got + bytes) / Double(job.total)
+        if abs(now - (fraction ?? -1)) >= 0.005 { fraction = now }
     }
 
     private func downloaded(_ result: Result<URL, Error>) {
-        guard let offer = job?.offer, !finishing else { return }
-        downloading = false
+        guard let job, let file = job.file else { return }
         stayAwake()
         switch result {
-        case .success(let file):
-            Log.shared.add("all received, \(state)")
-            finishing = true
-            activity = "Checking \(offer.n)"
-            check(file, offer)
-        case .failure(let error as Web.Refused):
-            Log.shared.add(error.localizedDescription)
-            close(offer, "Your PC ended the share")
+        case .success(let place):
+            lastContact = .now
+            Storage.keep(place, file.n) { result in
+                guard self.job?.offer.o == job.offer.o else { return }
+                switch result {
+                case .success(let received):
+                    self.job?.saved[file.i] = received
+                    self.job?.got += file.b
+                    self.history.insert(received, at: 0)
+                    self.saveHistory()
+                    self.report(file, where: received.inPhotos ? "photos" : "files", problem: nil)
+                case .failure(let error): self.failed(file, "The iPhone couldn't save it: \(error.localizedDescription)")
+                }
+            }
+        case .failure(let error as Web.Refused) where error.status == 404:      // gone on the PC, which knows it
+            (self.job?.file, self.job?.resume) = (nil, nil)
+            busy = false
+            fetch()
         case .failure(let error):
-            let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-            Log.shared.add("download broke off (\((error as NSError).code), \((error as NSError).userInfo[NSUnderlyingErrorKey].map { "\($0)" } ?? "no detail")), \(data == nil ? "from the start" : "can go on"), \(state)")
-            if let data { job?.resume = data }
-            // Tried again soon, and also at every signal from the PC in case the app sleeps until then.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.fetch() }
+            self.job?.resume = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data ?? job.resume
+            // A start that can't be used any more must not be tried for ever.
+            if [NSURLErrorCannotWriteToFile, NSURLErrorCannotOpenFile, NSURLErrorFileDoesNotExist, NSURLErrorUnknown].contains((error as NSError).code) { self.job?.resume = nil }
+            Log.shared.add("broke off (\((error as NSError).code)), \(self.job?.resume == nil ? "from the start" : "goes on"), \(state)")
+            later(error)
         }
     }
 
-    private func check(_ file: URL, _ offer: Offer) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let hash = Result { try Web.hash(file) }
-            DispatchQueue.main.async {
-                switch hash {
-                case .failure(let error):
-                    self.finish(hash: nil, photos: nil, problem: "The file can't be read: \(error.localizedDescription)")
-                case .success(let hash) where offer.isPhoto:
-                    self.addToPhotos(file, offer) { self.finish(hash: hash, photos: $0, problem: nil) }
-                case .success(let hash):
-                    // Only test data, so nothing is kept.
-                    try? FileManager.default.removeItem(at: file)
-                    self.finish(hash: hash, photos: nil, problem: nil)
-                }
-            }
+    private func failed(_ file: Listed, _ why: String) {
+        Log.shared.add("not saved: \(why)")
+        job?.failed[file.i] = why
+        report(file, where: nil, problem: why)
+    }
+
+    private func report(_ file: Listed, where place: String?, problem: String?) {
+        guard let job else { return }
+        (self.job?.file, self.job?.resume) = (nil, nil)
+        web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem, w: place)) { result in
+            guard self.job?.offer.o == job.offer.o else { return }
+            if case .failure(let error) = result { return self.later(error) }
+            self.busy = false
+            self.fetch()
         }
     }
 
-    private func addToPhotos(_ file: URL, _ offer: Offer, done: @escaping (String) -> Void) {
-        // Photos recognises a picture by the ending of its name and refuses it without one.
-        let picture = file.appendingPathExtension("jpg")
-        try? FileManager.default.removeItem(at: picture)
-        do { try FileManager.default.moveItem(at: file, to: picture) } catch { return done("not saved: \(error.localizedDescription)") }
-        PHPhotoLibrary.shared().performChanges {
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = offer.n
-            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: picture, options: options)
-        } completionHandler: { ok, error in
-            DispatchQueue.main.async {
-                try? FileManager.default.removeItem(at: picture)
-                let result = ok ? "saved" : "not saved: \(error?.localizedDescription ?? "no reason")"
-                Log.shared.add("Photos: \(result)")
-                done(result)
-            }
+    /// Tried again soon, and also at every signal from the PC in case the app sleeps until then.
+    private func later(_ error: Error) {
+        guard let job else { return }
+        busy = false
+        if let refused = error as? Web.Refused, [401, 410].contains(refused.status) { return close(arrived(job, "Your PC ended the share")) }
+        if lastContact == nil, Date.now.timeIntervalSince(acceptedAt) > 20 {
+            Log.shared.add("never reached the PC: \(error.localizedDescription)")
+            guard radio?.canAnswer == true else { return close("Your PC no longer shares \(job.offer.what)") }
+            tell("unreachable")
+            return close("Your iPhone can't reach your PC. Join the same Wi-Fi, and allow Local Network for WinDrop in Settings")
         }
+        if let lastContact, Date.now.timeIntervalSince(lastContact) > 600 { return close(arrived(job, "The connection to your PC was lost")) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.job?.offer.o == job.offer.o { self.fetch() } }
     }
 
-    // MARK: Telling the PC
+    private func arrived(_ job: Job, _ why: String) -> String {
+        job.saved.isEmpty ? why : "\(job.saved.count) arrived. \(why)"
+    }
 
-    /// Bluetooth is there before Wi-Fi, so short answers go that way if they can.
-    private func tell(_ what: String, _ way: String? = nil) {
+    private func complete() {
+        guard let job else { return }
+        let photos = job.saved.values.filter(\.inPhotos).count, files = job.saved.count - photos
+        func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
+        var parts: [String] = []
+        if photos > 0 { parts.append("\(count(photos, job.offer.k == "video" && files == 0 ? "video" : "photo")) saved to Photos") }
+        if files > 0 { parts.append(files == 1 && photos == 0 ? "\(job.saved.values.first!.name) saved to Files" : "\(count(files, "file")) saved to Files") }
+        if !job.failed.isEmpty { parts.append("\(count(job.failed.count, "file")) not saved") }
+        close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "))
+    }
+
+    private func close(_ text: String, notify: Bool = true) {
         guard let offer = job?.offer else { return }
-        let answer = Answer(o: offer.o, e: what, s: state, v: way)
-        if let radio, radio.canAnswer, let text = try? JSONEncoder().encode(answer), let box = pairing?.seal(text) {
-            radio.send(box)
-        } else {
-            web?.post(offer, "answer", answer) { result in
-                if case .failure(let error) = result { Log.shared.add("telling \"\(what)\" failed: \(error.localizedDescription)") }
-            }
-        }
-    }
-
-    /// Repeats the report until the PC has it. While connecting, this waits for the answer to iOS's question about the network.
-    private func finish(hash: String?, photos: String?, problem: String?, tries: Int = 60) {
-        guard let offer = job?.offer else { return }
-        finishing = true
-        let count = Log.shared.lines.count
-        let report = Report(o: offer.o, h: hash, x: problem, p: photos, s: state, log: Log.shared.unsent)
-        web?.post(offer, "report", report) { result in
-            guard self.job?.offer.o == offer.o else { return }
-            switch result {
-            case .success(let data):
-                Log.shared.markSent(upTo: count)
-                let wrong = problem ?? (try? JSONDecoder().decode(Reply.self, from: data))?.problem
-                let arrived = photos == nil || photos == "saved" ? "\(offer.n) has arrived" : "The photo arrived, but Photos didn't take it"
-                self.close(offer, wrong ?? (offer.v == "hello" ? "Connected to your PC" : arrived))
-            case .failure(let error):
-                if tries == 60 { Log.shared.add("reporting failed: \(error.localizedDescription)") }
-                if tries == 1 || error is Web.Refused { return self.close(offer, "Your PC can't be reached") }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    guard self.job?.offer.o == offer.o else { return }
-                    self.finish(hash: hash, photos: photos, problem: problem, tries: tries - 1)
-                }
-            }
-        }
-    }
-
-    private func close(_ offer: Offer, _ text: String) {
-        Log.shared.add("finished: \(text)")
+        Log.shared.add("finished: \(text), \(state)")
         UserDefaults.standard.set(offer.o, forKey: "last")
-        job = nil
-        (activity, fraction, downloading, finishing) = (text, nil, false, false)
-        if offer.v != "hello", text != "Declined" {
+        drop()
+        (activity, detail) = (text, Self.idle)
+        if notify {
             let note = UNMutableNotificationContent()
             note.title = text
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "result", content: note, trigger: nil))
         }
-        // A moment later, so a "declined" on its way over Bluetooth still arrives.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        let count = Log.shared.lines.count
+        web?.ask(offer, "log", Lines(lines: Log.shared.unsent)) { if case .success = $0 { Log.shared.markSent(upTo: count) } }
+        // A moment later, so that a last answer on its way over Bluetooth still arrives.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            guard self.job == nil else { return }
             self.radio?.release()
-            self.checkPermissions()
             self.rest()
         }
+    }
+
+    /// Forgets the current offer and stops its download.
+    private func drop() {
+        job = nil
+        web?.cancel()
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["offer"])
+        (question, receiving, fraction, busy, lastContact) = (nil, false, nil, false, nil)
+    }
+
+    /// Bluetooth is there before Wi-Fi, so short answers go that way if they can.
+    private func tell(_ what: String) {
+        guard let offer = job?.offer else { return }
+        let answer = Answer(o: offer.o, e: what)
+        if let radio, radio.canAnswer, let text = try? JSONEncoder().encode(answer), let box = pairing?.seal(text) {
+            radio.send(box)
+        } else {
+            web?.ask(offer, "answer", answer) { _ in }
+        }
+    }
+
+    // MARK: What has arrived
+
+    func forget(_ item: Received) {
+        history.removeAll { $0.id == item.id }
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        history = Array(history.prefix(50))
+        UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history")
     }
 
     // MARK: Staying awake
 
     /// A signal from the PC gives the app a few more seconds.
     private func signalled() {
+        guard job != nil else { return }
         stayAwake()
         fetch()
     }
 
     private func stayAwake() {
         guard background == .invalid else { return }
-        background = UIApplication.shared.beginBackgroundTask(withName: "receive") {
-            Log.shared.add("iOS's time limit is over")
-            self.rest()
-        }
+        background = UIApplication.shared.beginBackgroundTask(withName: "receive") { self.rest() }
     }
 
     private func rest() {
@@ -372,24 +490,29 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     }
 
     private func save() {
-        UserDefaults.standard.set(job.flatMap { try? JSONEncoder().encode($0) }, forKey: "job")
+        UserDefaults.standard.set(job.flatMap { try? JSONEncoder().encode($0) }, forKey: "share")
     }
 
     // MARK: Checking in the simulator, which has no Bluetooth
 
     #if targetEnvironment(simulator)
-    /// Checks/pc.py plays the PC. The offer comes from the command line and is accepted at once.
+    /// Checks/pc.py plays the PC. The offers come from the command line: first to connect, then files, accepted at once.
     private func startCheck() {
-        guard let code = UserDefaults.standard.string(forKey: "code"), let url = URL(string: code), let pairing = Pairing(url),
-              let text = UserDefaults.standard.string(forKey: "offer").flatMap({ Data(base64Encoded: $0) }),
-              let offer = try? JSONDecoder().decode(Offer.self, from: text) else { return }
+        guard let code = UserDefaults.standard.string(forKey: "code"), let url = URL(string: code), let once = Pairing(url), let offer = checkOffer("pair") else { return }
         Log.shared.add("calculates like the PC: \(Pairing.calculatesLikeThePC)")
-        use(pairing)
-        take(offer, "check")
-        guard offer.v != "hello" else { return }
-        job?.accepted = true
-        tell("accepted")
-        fetch()
+        connecting = true
+        use(once)
+        take(offer)
+    }
+
+    private func checkNext() {
+        guard let offer = checkOffer("files") else { return }
+        take(offer)
+        accept()
+    }
+
+    private func checkOffer(_ name: String) -> Offer? {
+        UserDefaults.standard.string(forKey: name).flatMap { Data(base64Encoded: $0) }.flatMap { try? JSONDecoder().decode(Offer.self, from: $0) }
     }
     #endif
 }

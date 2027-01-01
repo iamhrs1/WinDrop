@@ -16,17 +16,22 @@
 		</dict>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>WinDrop receives test files from your PC over the local network.</string>
+	<string>WinDrop receives files from your PC over the local network.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Your PC uses Bluetooth to tell WinDrop that it wants to share something.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>WinDrop adds test photos from your PC to your library.</string>
+	<string>WinDrop adds photos and videos from your PC to your library.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- The PC has its own certificate. Web.swift accepts exactly the one from the pairing code and no other. -->
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<!-- Received files show up in the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

@@ -41,7 +41,7 @@ jobs:
           lipo -archs "$app/WinDrop" | grep -qw arm64
           plutil -extract UIBackgroundModes xml1 -o - "$app/Info.plist" | grep -q bluetooth-central
           plutil -extract CFBundleURLTypes xml1 -o - "$app/Info.plist" | grep -q windrop
-          for text in CFBundleDisplayName CFBundleIdentifier NSLocalNetworkUsageDescription NSBluetoothAlwaysUsageDescription NSPhotoLibraryAddUsageDescription; do
+          for text in CFBundleDisplayName CFBundleIdentifier NSLocalNetworkUsageDescription NSBluetoothAlwaysUsageDescription NSPhotoLibraryAddUsageDescription UIFileSharingEnabled; do
             plutil -extract "$text" raw "$app/Info.plist"
           done
           mkdir -p build/ipa/Payload
@@ -55,7 +55,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Lets the app download from a stand-in for the PC and compares what arrives. Bluetooth, the pop-up, Photos and
+  # Lets the app receive files from a stand-in for the PC and compares what arrives. Bluetooth, the pop-up and
   # everything about sleeping need a real iPhone.
   receive:
     runs-on: macos-26-intel
@@ -89,15 +89,13 @@ jobs:
           python3 Checks/pc.py build/cert.pem build/key.pem build/cert.der build/photo.jpg build/start > build/pc.txt 2>&1 & pc=$!
           for i in $(seq 90); do grep -q READY build/pc.txt && break; sleep 1; done
           grep -q READY build/pc.txt || { echo "::error::The stand-in PC did not start: $(tail -5 build/pc.txt | tr "\n" " ")"; exit 1; }
-          for offer in live ios photo; do
-            echo "launching $offer at $SECONDS s" >> build/app.txt
-            xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -offer "$(cat build/start/$offer)" >> build/app.txt 2>&1 || true
-            echo "launched $offer at $SECONDS s" >> build/app.txt
-            for i in $(seq 485); do grep -q "FINISHED $offer" build/pc.txt && break; sleep 1; done
-            log="$(xcrun simctl get_app_container "$device" $app data)/Library/Application Support/log.txt"
-            { head -30 "$log"; echo; echo "... $(wc -l < "$log") lines"; } >> build/app.txt 2>&1 || true
-          done
+          xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -pair "$(cat build/start/pair)" -files "$(cat build/start/files)" >> build/app.txt 2>&1 || true
           result=0; wait $pc || result=1
+          data="$(xcrun simctl get_app_container "$device" $app data)"
+          { ls -l "$data/Documents"; cat "$data/Library/Application Support/log.txt"; } >> build/app.txt 2>&1 || true
+          # Exactly the expected files, with their content.
+          [ "$(ls "$data/Documents" | wc -l)" -eq "$(wc -l < build/start/expected)" ] || result=1
+          (cd "$data/Documents" && shasum -a 256 -c "$OLDPWD/build/start/expected") >> build/app.txt 2>&1 || result=1
           echo "::notice::$(grep RESULT build/pc.txt || tail -5 build/pc.txt | tr '\n' ' ')"
           [ $result = 0 ] || echo "::error::$({ cat build/app.txt; echo "--- PC"; head -40 build/pc.txt; } | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result

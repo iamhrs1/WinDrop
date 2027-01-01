@@ -1,5 +1,5 @@
-# WinDrop (trial)
+# WinDrop for iPhone
 
-A bare iPhone app that tests whether files from a Windows PC can arrive the way AirDrop does: Bluetooth announces a share, a pop-up asks, and the file comes over Wi-Fi without opening the app. It receives made-up test files only.
+Receives files from a Windows PC the way AirDrop does: Bluetooth announces a share, a pop-up asks, and the files come over Wi-Fi. Photos and videos go to Photos, everything else to the Files app. It works with the WinDrop program on the PC, which is connected once by scanning a code.
 
-The workflow builds an unsigned IPA, which has to be signed before an iPhone accepts it, and checks the download in a simulator against a stand-in for the PC (`Checks/pc.py`).
+The workflow builds an unsigned IPA, which has to be signed before an iPhone accepts it, and lets the app receive files in a simulator from a stand-in for the PC (`Checks/pc.py`).

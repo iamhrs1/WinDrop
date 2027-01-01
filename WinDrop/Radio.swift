@@ -10,8 +10,11 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private static let answer = CBUUID(string: "B3A40002-5D1C-4E0E-9D57-2F6A1C7E8B10")
 
     private let service: CBUUID
-    private let offered: (Data, String) -> Void
+    private let offered: (Data) -> Void
     private let signalled: () -> Void
+    /// The PC stopped sharing (true), or the connection broke.
+    private let gone: (Bool) -> Void
+    private let changed: () -> Void
     private let log: (String) -> Void
     private var central: CBCentralManager!
     private var pc: CBPeripheral?
@@ -22,22 +25,24 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private var emptyFinds = 0
 
     /// Everything runs on the main queue.
-    init(service: UUID, offered: @escaping (Data, String) -> Void, signalled: @escaping () -> Void, log: @escaping (String) -> Void) {
+    init(service: UUID, offered: @escaping (Data) -> Void, signalled: @escaping () -> Void, gone: @escaping (Bool) -> Void, changed: @escaping () -> Void, log: @escaping (String) -> Void) {
         self.service = CBUUID(nsuuid: service)
         self.offered = offered
         self.signalled = signalled
+        self.gone = gone
+        self.changed = changed
         self.log = log
         super.init()
         central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionRestoreIdentifierKey: "windrop", CBCentralManagerOptionShowPowerAlertKey: true])
     }
 
-    var status: String {
+    /// Why the PC can't be noticed, in words for the person.
+    var problem: String? {
         switch central.state {
-        case .unauthorized: "Not allowed"
-        case .poweredOff: "Off"
-        case .unsupported: "Not available"
-        case .poweredOn: offerPlace == nil ? "Ready, looking for the PC" : "Connected"
-        default: "Starting"
+        case .unauthorized: "Allow Bluetooth, or your PC can't be noticed"
+        case .poweredOff: "Turn on Bluetooth"
+        case .unsupported: "This device has no Bluetooth"
+        default: nil
         }
     }
 
@@ -50,6 +55,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     /// Lets go of the PC and waits for the next share.
     func release() {
+        emptyFinds = 0
         (offerPlace, answerPlace) = (nil, nil)
         if let pc, pc.state == .connected { central.cancelPeripheralConnection(pc) } else { wait() }
     }
@@ -86,7 +92,8 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        log("Bluetooth: \(status)")
+        log("Bluetooth: \(problem ?? "state \(central.state.rawValue)")")
+        changed()
         (offerPlace, answerPlace) = (nil, nil)
         guard central.state == .poweredOn else { return }
         wait()
@@ -121,6 +128,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard peripheral.identifier == pc?.identifier else { return }
         log("disconnected")
         (offerPlace, answerPlace) = (nil, nil)
+        gone(false)
         wait()
     }
 
@@ -142,6 +150,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             return peripheral.discoverCharacteristics([Self.offer, Self.answer], for: found)
         }
         log("connected, but the PC isn't sharing")
+        gone(true)
         // The scan has just seen the service, so this list is old. A new connection reads it again.
         if way == "scan", emptyFinds < 3 {
             emptyFinds += 1
@@ -165,7 +174,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if let error { return log("reading failed: \(error.localizedDescription)") }
         guard let data = characteristic.value else { return }
         // Signals that keep the app awake have one byte, offers many.
-        if data.count > 1 { offered(data, way) } else { signalled() }
+        if data.count > 1 { offered(data) } else { signalled() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

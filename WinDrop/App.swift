@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -10,7 +11,7 @@ struct WinDropApp: App {
         WindowGroup {
             MainView()
                 .onOpenURL { Model.shared.pair($0) }
-                .onChange(of: phase) { if phase == .active { Model.shared.checkPermissions() } }
+                .onChange(of: phase) { if phase == .active { Model.shared.opened() } }
         }
     }
 }
@@ -20,45 +21,84 @@ final class Delegate: NSObject, UIApplicationDelegate {
         Model.shared.start()
         return true
     }
-
-    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        Model.shared.downloadsMoved(completionHandler)
-    }
 }
 
-/// Bare on purpose: what is going on, what is allowed, and the log.
 struct MainView: View {
     @ObservedObject private var model = Model.shared
-    @ObservedObject private var log = Log.shared
+    @State private var preview: URL?
 
     var body: some View {
         NavigationStack {
-            List {
-                if model.paired {
-                    Section {
-                        Text(model.activity)
-                        if let fraction = model.fraction { ProgressView(value: min(max(fraction, 0), 1)) }
-                    }
-                    Section {
-                        ForEach(model.permissions, id: \.name) { item in
-                            LabeledContent(item.name) { Text(item.state).foregroundStyle(item.ok ? Color.secondary : Color.red) }
-                        }
-                        Button("Open Settings") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                        }
-                    } footer: {
-                        Text("For pop-ups that stay until you answer, choose Notifications, then Banner Style, then Persistent. Don't swipe WinDrop away in the app switcher, or iOS stops waking it.")
-                    }
-                    Section("Log") {
-                        ForEach(Array(log.lines.suffix(60).enumerated().reversed()), id: \.offset) { _, line in
-                            Text(line).font(.caption.monospaced())
-                        }
-                    }
-                } else {
-                    Text("Start WinDrop on your PC, choose Connect iPhone, and scan the code with the Camera app.")
-                }
+            Group {
+                if model.paired || model.connecting { list } else { welcome }
             }
             .navigationTitle("WinDrop")
+        }
+        .quickLookPreview($preview)
+    }
+
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Connect your PC", systemImage: "qrcode.viewfinder")
+        } description: {
+            Text(model.trouble ?? "Open WinDrop on your PC and choose Connect iPhone. Then scan the code with the Camera app.")
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                if let offer = model.question {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your PC wants to share \(offer.what)").font(.headline)
+                        Text(offer.size).foregroundStyle(.secondary)
+                    }
+                    Button("Accept") { model.accept() }.bold()
+                    Button("Decline", role: .destructive) { model.decline() }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(model.activity).font(.headline)
+                        if let detail = model.detail { Text(detail).foregroundStyle(.secondary) }
+                        if let fraction = model.fraction { ProgressView(value: min(max(fraction, 0), 1)) }
+                    }
+                    if model.receiving { Button("Stop", role: .destructive) { model.stop() } }
+                }
+            }
+            if !model.missing.isEmpty {
+                Section("Needs your attention") {
+                    ForEach(model.missing, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                }
+            }
+            if !model.history.isEmpty {
+                Section {
+                    ForEach(model.history) { item in
+                        Button { open(item) } label: {
+                            LabeledContent {
+                                Text(item.inPhotos ? "Photos" : "Files")
+                            } label: {
+                                Label(item.name, systemImage: item.inPhotos ? "photo" : "doc").foregroundStyle(Color.primary).lineLimit(1)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Received")
+                } footer: {
+                    Text("Files are in the Files app, under On My iPhone, WinDrop.")
+                }
+            }
+        }
+    }
+
+    private func open(_ item: Received) {
+        if item.inPhotos {
+            if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
+        } else if FileManager.default.fileExists(atPath: item.place.path) {
+            preview = item.place
+        } else {
+            model.forget(item)      // moved or deleted in the Files app
         }
     }
 }
