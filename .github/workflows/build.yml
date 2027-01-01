@@ -60,28 +60,30 @@ jobs:
   # everything about sleeping need a real iPhone.
   receive:
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The simulator starts only in the next step. Starting during the build made that take up to 14 minutes, or hang.
       - name: Build for the simulator
+        timeout-minutes: 12
         run: |
           mkdir -p build/start
           device=$(xcrun simctl list devices available | grep -E 'iPhone 1[67]( Pro)? \(' | tail -1 | grep -oE '[0-9A-F-]{36}')
           echo "device=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device" &
           xcodebuild -project WinDrop.xcodeproj -target WinDrop -configuration Release -sdk iphonesimulator -arch "$(uname -m)" \
             SYMROOT="$PWD/build/xcode" OBJROOT="$PWD/build/xcode/obj" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
           [ $result = 0 ] || echo "::error::$(grep -E 'error:' build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result
 
       - name: Receive files
+        timeout-minutes: 20
         run: |
           app=app.windrop.ios
           codesign -d --entitlements - build/xcode/Release-iphonesimulator/WinDrop.app >> build/app.txt 2>&1 || true
-          xcrun simctl bootstatus "$device" -b
+          xcrun simctl bootstatus "$device" -b > build/boot.txt 2>&1 || { echo "::error::The simulator did not start: $(tail -3 build/boot.txt | tr "\n" " ")"; exit 1; }
           xcrun simctl install "$device" build/xcode/Release-iphonesimulator/WinDrop.app
           sips -s format jpeg WinDrop/Assets.xcassets/AppIcon.appiconset/icon.png --out build/photo.jpg >/dev/null
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=WinDrop -days 30 -keyout build/key.pem -out build/cert.pem 2>/dev/null
