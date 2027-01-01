@@ -348,7 +348,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
                 }
             }
         case .failure(let error as Web.Refused) where error.status == 404:      // gone on the PC, which knows it
-            (self.job?.file, self.job?.resume) = (nil, nil)
+            self.job?.file = nil
+            self.job?.resume = nil
             busy = false
             fetch()
         case .failure(let error):
@@ -368,7 +369,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     private func report(_ file: Listed, where place: String?, problem: String?) {
         guard let job else { return }
-        (self.job?.file, self.job?.resume) = (nil, nil)
+        self.job?.file = nil
+        self.job?.resume = nil
         web?.ask(job.offer, "done", Done(o: job.offer.o, i: file.i, x: problem, w: place)) { result in
             guard self.job?.offer.o == job.offer.o else { return }
             if case .failure(let error) = result { return self.later(error) }
