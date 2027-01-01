@@ -98,3 +98,29 @@ jobs:
           echo "::notice::$(grep RESULT build/pc.txt || tail -5 build/pc.txt | tr '\n' ' ')"
           [ $result = 0 ] || echo "::error::$({ cat build/app.txt; echo "--- PC"; head -40 build/pc.txt; } | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
           exit $result
+
+      - name: Delete files
+        run: |
+          data="$(xcrun simctl get_app_container "$device" app.windrop.ios data)"; log="$data/Library/Application Support/log.txt"
+          echo "data=$data" >> "$GITHUB_ENV"
+          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -delete "Report.txt/Photo Ä.jpg"
+          for i in $(seq 60); do grep -q "files before" "$log" && break; sleep 1; done
+          # Exactly the others are still there, with their content.
+          LC_ALL=C grep -vE '  (Report\.txt|Photo .*\.jpg)$' build/start/expected > build/start/left
+          result=0
+          grep -q "files before 5, now 3" "$log" || result=1
+          [ "$(ls "$data/Documents" | wc -l)" -eq 3 ] && [ "$(wc -l < build/start/left)" -eq 3 ] || result=1
+          (cd "$data/Documents" && shasum -a 256 -c "$OLDPWD/build/start/left") || result=1
+          [ $result = 0 ] || echo "::error::$({ ls -l "$data/Documents"; tail -5 "$log"; } | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}')"
+          sleep 8
+          bash Checks/picture.sh app
+          exit $result
+
+      - name: Open the folder
+        run: |
+          log="$data/Library/Application Support/log.txt"
+          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -folder YES
+          for i in $(seq 60); do grep -q "folder opened" "$log" && break; sleep 1; done
+          sleep 25
+          bash Checks/picture.sh folder
+          grep -q "folder opened: true" "$log" || { echo "::error::$(tail -3 "$log" | tr '\n' ' ')"; exit 1; }

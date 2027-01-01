@@ -39,7 +39,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         var resume: Data?           // where it goes on
         var got: Int64 = 0          // bytes of the files before it
         var total: Int64 = 0
-        var saved: [Int: Received] = [:]
+        var saved: [Int: String] = [:]
         var failed: [Int: String] = [:]
     }
     private struct Answer: Encodable { let o, e: String }
@@ -58,7 +58,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     @Published private(set) var fraction: Double?
     @Published private(set) var trouble: String?
     @Published private(set) var missing: [String] = []
-    @Published private(set) var history: [Received] = []
+    @Published private(set) var files: [Stored] = []
 
     private var pairing: Pairing?
     private var radio: Radio?
@@ -83,7 +83,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         ], intentIdentifiers: [])])
         Log.shared.add("app started, \(state)")
         detail = Self.idle
-        if let data = UserDefaults.standard.data(forKey: "history") { history = (try? JSONDecoder().decode([Received].self, from: data)) ?? [] }
+        UserDefaults.standard.removeObject(forKey: "history")      // from before the folder itself was listed
+        refresh()
         if let data = UserDefaults.standard.data(forKey: "share") { job = try? JSONDecoder().decode(Job.self, from: data) }
         if let saved = Pairing.load() {
             paired = true
@@ -99,6 +100,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// Opening the app also looks for the PC, in case the pop-up didn't come.
     func opened() {
         check()
+        refresh()
         if job == nil, !connecting { radio?.release() } else { fetch() }
     }
 
@@ -332,11 +334,9 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         case .success(let place):
             lastContact = .now
             do {
-                let received = try Storage.keep(place, file.n)
-                self.job?.saved[file.i] = received
+                self.job?.saved[file.i] = try Storage.keep(place, file.n)
                 self.job?.got += file.b
-                history.insert(received, at: 0)
-                saveHistory()
+                refresh()
                 report(file, problem: nil)
             } catch { failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
         case .failure(let error as Web.Refused) where error.status == 404:      // gone on the PC, which knows it
@@ -394,7 +394,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         guard let job else { return }
         func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
         var parts: [String] = []
-        if let one = job.saved.values.first { parts.append("\(job.saved.count == 1 ? one.name : count(job.saved.count, job.offer.k ?? "file")) saved to Files") }
+        if let one = job.saved.values.first { parts.append("\(job.saved.count == 1 ? one : count(job.saved.count, job.offer.k ?? "file")) saved to Files") }
         if !job.failed.isEmpty { parts.append("\(count(job.failed.count, "file")) not saved") }
         close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "))
     }
@@ -441,14 +441,23 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     // MARK: What has arrived
 
-    func forget(_ item: Received) {
-        history.removeAll { $0.id == item.id }
-        saveHistory()
+    /// Looks what is in the folder now.
+    func refresh() { files = Storage.all() }
+
+    func delete(_ names: Set<String>) {
+        for name in names {
+            do { try Storage.delete(name) } catch { Log.shared.add("not deleted: \(error.localizedDescription)") }
+        }
+        refresh()
     }
 
-    private func saveHistory() {
-        history = Array(history.prefix(50))
-        UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history")
+    /// Shows the folder in the Files app.
+    func openFolder() {
+        guard let link = Storage.link else { return }
+        UIApplication.shared.open(link) { opened in
+            Log.shared.add("folder opened: \(opened)")
+            if !opened { self.detail = "Open the Files app and choose On My iPhone, then WinDrop." }
+        }
     }
 
     // MARK: Staying awake
@@ -490,6 +499,12 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     #if targetEnvironment(simulator)
     /// Checks/pc.py plays the PC. The offers come from the command line: first to connect, then files, accepted at once.
     private func startCheck() {
+        if let names = UserDefaults.standard.string(forKey: "delete") {
+            let before = files.count
+            delete(Set(names.split(separator: "/").map(String.init)))
+            Log.shared.add("files before \(before), now \(files.count)")
+        }
+        if UserDefaults.standard.bool(forKey: "folder") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openFolder() } }
         guard let code = UserDefaults.standard.string(forKey: "code"), let url = URL(string: code), let once = Pairing(url), let offer = checkOffer("pair") else { return }
         Log.shared.add("calculates like the PC: \(Pairing.calculatesLikeThePC)")
         connecting = true
