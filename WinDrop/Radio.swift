@@ -38,11 +38,11 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     /// Why the PC can't be noticed, in words for the person.
-    var problem: String? {
+    var problem: Lack? {
         switch central.state {
-        case .unauthorized: "Allow Bluetooth, or your PC can't be noticed"
-        case .poweredOff: "Turn on Bluetooth"
-        case .unsupported: "This device has no Bluetooth"
+        case .unauthorized: Lack(title: "Bluetooth Isn't Allowed", detail: "Your PC can't be noticed.", button: "Settings", link: "app-settings:")
+        case .poweredOff: Lack(title: "Bluetooth Is Off", detail: "Turn it on in Control Center.")
+        case .unsupported: Lack(title: "No Bluetooth", detail: "This device can't notice your PC.")
         default: nil
         }
     }
@@ -99,7 +99,7 @@ final class Radio: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        log("Bluetooth: \(problem ?? "state \(central.state.rawValue)")")
+        log("Bluetooth: \(problem?.title ?? "state \(central.state.rawValue)")")
         changed()
         (offerPlace, answerPlace) = (nil, nil)
         guard central.state == .poweredOn else { return }

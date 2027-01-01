@@ -61,6 +61,11 @@ jobs:
   receive:
     runs-on: macos-26-intel
     timeout-minutes: 40
+    # The notes of one job have room for about seven pictures.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [files, screens, display]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +99,7 @@ jobs:
           xcrun simctl launch --terminate-running-process "$device" $app -code "$(cat build/start/code)" -pair "$(cat build/start/pair)" -files "$(cat build/start/files)" >> build/app.txt 2>&1 || true
           result=0; wait $pc || result=1
           data="$(xcrun simctl get_app_container "$device" $app data)"
+          echo "data=$data" >> "$GITHUB_ENV"
           { ls -l "$data/Documents"; cat "$data/Library/Application Support/log.txt"; } >> build/app.txt 2>&1 || true
           # Exactly the expected files, with their content.
           [ "$(find "$data/Documents" -type f | wc -l)" -eq "$(wc -l < build/start/expected)" ] && [ -d "$data/Documents/Trip 1.5/days/empty" ] || result=1
@@ -104,9 +110,9 @@ jobs:
           exit $result
 
       - name: Delete files
+        if: matrix.part == 'files'
         run: |
           data="$(xcrun simctl get_app_container "$device" app.windrop.ios data)"; log="$data/Library/Application Support/log.txt"
-          echo "data=$data" >> "$GITHUB_ENV"
           xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -delete "Report.txt/Photo Ä.jpg/Trip 1.5 2"
           for i in $(seq 60); do grep -q "files before" "$log" && break; sleep 1; done
           # Exactly the others are still there, with their content.
@@ -121,6 +127,7 @@ jobs:
           exit $result
 
       - name: Open the folder
+        if: matrix.part == 'files'
         run: |
           log="$data/Library/Application Support/log.txt"
           xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -folder "Trip 1.5"
@@ -131,6 +138,7 @@ jobs:
 
       # The stand-in PC has ended by now, so a question from before must go away by itself.
       - name: Forget an old question
+        if: matrix.part == 'files'
         run: |
           log="$data/Library/Application Support/log.txt"
           bash Checks/start.sh "$log" -left "$(cat build/start/left-offer)"
@@ -138,13 +146,11 @@ jobs:
           for i in $(seq 60); do grep -q "no longer shares Left.txt" "$log" && break; sleep 1; done
           grep -q "no longer shares Left.txt" "$log" || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; exit 1; }
 
-      - name: Show the version and refuse what doesn't fit
+      - name: Keep the version and refuse what doesn't fit
+        if: matrix.part == 'files'
         run: |
           log="$data/Library/Application Support/log.txt"; result=0
           plutil -p "$data/Library/Preferences/app.windrop.ios.plist" | grep -q '"pc-version" => "9.8"' || { echo "::error::the PC's version wasn't kept"; result=1; }
-          bash Checks/start.sh "$log" -about YES
-          sleep 3
-          bash Checks/picture.sh about
           bash Checks/start.sh "$log" -huge "$(cat build/start/huge-offer)"
           for i in $(seq 60); do grep -q "not accepted: Not enough space" "$log" && break; sleep 1; done
           grep -q "not accepted: Not enough space" "$log" || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; result=1; }
@@ -152,6 +158,7 @@ jobs:
 
       # Files stay, and the next start must not find the PC again.
       - name: Disconnect
+        if: matrix.part == 'files'
         run: |
           log="$data/Library/Application Support/log.txt"; before=$(find "$data/Documents" -type f | wc -l)
           [ -e "$data/Library/Application Support/pairing.json" ]
@@ -161,3 +168,19 @@ jobs:
           sleep 3
           bash Checks/picture.sh disconnected
           [ ! -e "$data/Library/Application Support/pairing.json" ] && [ "$(find "$data/Documents" -type f | wc -l)" -eq "$before" ] || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; exit 1; }
+
+      # One step for each picture, because a step has room for ten notes.
+      - {name: Picture of question, if: matrix.part == 'screens', run: bash Checks/look.sh question question}
+      - {name: Picture of receiving, if: matrix.part == 'screens', run: bash Checks/look.sh receiving receiving}
+      - {name: Picture of select, if: matrix.part == 'screens', run: bash Checks/look.sh select select}
+      - {name: Picture of delete, if: matrix.part == 'screens', run: bash Checks/look.sh delete delete}
+      - {name: Picture of settings, if: matrix.part == 'screens', run: bash Checks/look.sh settings settings}
+      - {name: Picture of help, if: matrix.part == 'screens', run: bash Checks/look.sh help help}
+      - {name: Picture of empty, if: matrix.part == 'screens', run: bash Checks/look.sh empty empty}
+      - {name: Picture of attention, if: matrix.part == 'display', run: bash Checks/look.sh attention attention}
+      - {name: Picture of the list in the dark, if: matrix.part == 'display', run: bash Checks/look.sh dark list dark}
+      - {name: Picture of question in the dark, if: matrix.part == 'display', run: bash Checks/look.sh dark-question question dark}
+      - {name: Picture of settings in the dark, if: matrix.part == 'display', run: bash Checks/look.sh dark-settings settings dark}
+      - {name: Picture of the list with large text, if: matrix.part == 'display', run: bash Checks/look.sh large list light accessibility-large}
+      - {name: Picture of question with large text, if: matrix.part == 'display', run: bash Checks/look.sh large-question question light accessibility-large}
+      - {name: Picture of receiving with large text, if: matrix.part == 'display', run: bash Checks/look.sh large-receiving receiving light accessibility-large}

@@ -5,9 +5,11 @@ struct Stored: Identifiable {
     let name: String
     let size: Int64
     let date: Date
-    let isFolder: Bool
+    /// How many files are inside, if it is a folder.
+    let count: Int?
 
     var id: String { name }
+    var isFolder: Bool { count != nil }
     var place: URL { Storage.folder.appending(path: name) }
 }
 
@@ -82,16 +84,20 @@ enum Storage {
         let places = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
         return places.compactMap { place -> Stored? in
             guard let facts = try? place.resourceValues(forKeys: keys), facts.isRegularFile == true || facts.isDirectory == true else { return nil }
-            let isFolder = facts.isDirectory == true
-            return Stored(name: place.lastPathComponent, size: isFolder ? size(of: place) : Int64(facts.fileSize ?? 0), date: facts.addedToDirectoryDate ?? facts.creationDate ?? .distantPast, isFolder: isFolder)
+            let inside = facts.isDirectory == true ? sum(of: place) : nil
+            return Stored(name: place.lastPathComponent, size: inside?.size ?? Int64(facts.fileSize ?? 0), date: facts.addedToDirectoryDate ?? facts.creationDate ?? .distantPast, count: inside?.count)
         }.sorted { $0.date > $1.date }
     }
 
-    private static func size(of folder: URL) -> Int64 {
-        var sum: Int64 = 0
-        let inside = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey])
-        while let one = inside?.nextObject() as? URL { sum += Int64((try? one.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
-        return sum
+    private static func sum(of folder: URL) -> (size: Int64, count: Int) {
+        var (size, count) = (Int64(0), 0)
+        let inside = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        while let one = inside?.nextObject() as? URL {
+            guard let facts = try? one.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), facts.isRegularFile == true else { continue }
+            size += Int64(facts.fileSize ?? 0)
+            count += 1
+        }
+        return (size, count)
     }
 
     /// Removes what downloads left behind that iOS or the person ended.

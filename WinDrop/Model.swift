@@ -2,7 +2,7 @@ import UIKit
 import UserNotifications
 
 /// What the PC wants, as it comes over Bluetooth: to share files, or to connect after its code was scanned.
-struct Offer: Codable, Equatable {
+struct Offer: Codable, Equatable, Identifiable {
     let o: String       // number of the offer
     let a: String       // the PC's address and port
     let v: String       // files or pair
@@ -17,6 +17,21 @@ struct Offer: Codable, Equatable {
         return kind == "file" || kind == "folder" ? n.flatMap { $0.isEmpty ? nil : $0 } ?? "a \(kind)" : "a \(kind)"
     }
     var size: String { ByteCountFormatter.string(fromByteCount: b ?? 0, countStyle: .file) }
+
+    var id: String { o }
+    /// The same as a heading.
+    var title: String { let kind = k ?? "file"; return what == "a \(kind)" ? kind.capitalized : what }
+}
+
+/// Something WinDrop needs that is off or not allowed.
+struct Lack: Hashable, Identifiable {
+    let title: String
+    let detail: String
+    /// What leads to the place where it can be changed, if an app may open that.
+    var button: String?
+    var link: String?
+
+    var id: String { title }
 }
 
 /// A file the PC has ready.
@@ -63,11 +78,19 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// An offer that waits for an answer.
     @Published private(set) var question: Offer?
     @Published private(set) var receiving = false
-    @Published private(set) var activity = "Ready"
+    /// What is going on, while something is received or connected.
+    @Published private(set) var activity = ""
     @Published private(set) var detail: String?
+    /// What went wrong last, until the person has put it away.
+    @Published var notice: String?
+    /// Counts the shares that have arrived completely.
+    @Published private(set) var finished = 0
     @Published private(set) var fraction: Double?
     @Published private(set) var trouble: String?
-    @Published private(set) var missing: [String] = []
+    @Published private(set) var missing: [Lack] = []
+    /// Nil until iOS has said it.
+    @Published private(set) var notifies: Bool?
+    @Published private(set) var noBluetooth = false
     @Published private(set) var files: [Stored] = []
     /// Whether the folder was looked into yet. Before that nobody knows if it is empty.
     @Published private(set) var looked = false
@@ -96,9 +119,10 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// Looks into the folder and deletes, which takes a moment with large folders.
     private let keeper = DispatchQueue(label: "folder", qos: .userInitiated)
     private var lastContact: Date?
+    /// How much was there at a moment, and how many bytes came in a second before that.
+    private var pace: (at: Date, bytes: Int64, speed: Double)?
     private var acceptedAt = Date.distantPast
     private var background = UIBackgroundTaskIdentifier.invalid
-    private static let idle = "On your PC, right-click a file and choose Send to iPhone."
 
     // MARK: Starting
 
@@ -111,7 +135,6 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             UNNotificationAction(identifier: "decline", title: "Decline", options: .destructive),
         ], intentIdentifiers: [])])
         Log.shared.add("app started, version \(Install.version), \(state)")
-        detail = Self.idle
         UserDefaults.standard.removeObject(forKey: "history")      // from before the folder itself was listed
         refresh()
         if let data = UserDefaults.standard.data(forKey: "share") { job = try? JSONDecoder().decode(Job.self, from: data) }
@@ -119,7 +142,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         if let saved = Pairing.load() {
             paired = true
             use(saved)
-            if job?.accepted == true { acceptedAt = .now; receiving = true; activity = "Receiving"; detail = nil; fetch() } else { question = job?.offer; checkRoom(); checkQuestion() }
+            if job?.accepted == true { acceptedAt = .now; receiving = true; announce(); fetch() } else { question = job?.offer; checkRoom(); checkQuestion() }
         }
         check()
         #if targetEnvironment(simulator)
@@ -156,9 +179,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     private func check() {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
-                var missing: [String] = []
-                if settings.authorizationStatus != .authorized || settings.alertSetting != .enabled { missing.append("Allow notifications, or no pop-up can appear") }
+                var missing: [Lack] = []
+                let notifies = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+                if !notifies { missing.append(Lack(title: "Notifications Are Off", detail: "No pop-up can appear.", button: "Turn On", link: UIApplication.openNotificationSettingsURLString)) }
                 if let problem = self.radio?.problem { missing.append(problem) }
+                #if targetEnvironment(simulator)
+                if let look = Self.look, look != "attention" { missing = [] }
+                #endif
+                (self.notifies, self.noBluetooth) = (notifies, self.radio?.problem != nil)
                 self.missing = self.paired ? missing : []
             }
         }
@@ -190,7 +218,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         Pairing.forget()
         pairing = nil       // whatever still comes from it is ignored
         UserDefaults.standard.removeObject(forKey: "pc-version")
-        (paired, connecting, trouble, pcVersion, missing, activity, detail) = (false, false, nil, nil, [], "Ready", Self.idle)
+        (paired, connecting, trouble, pcVersion, missing, notice) = (false, false, nil, nil, [], nil)
         // A moment later, so that the last answer still arrives.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             guard !self.paired, !self.connecting else { return }
@@ -204,10 +232,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     /// The code was scanned. It holds a key that works only once; the PC then hands over the lasting one.
     func pair(_ url: URL) {
-        guard let once = Pairing(url) else { trouble = "This code isn't from WinDrop."; return }
+        guard let once = Pairing(url) else {
+            trouble = "This code isn't from WinDrop."
+            if paired { notice = trouble }
+            return
+        }
         Log.shared.add("code scanned")
         drop()
-        (connecting, trouble, activity, detail) = (true, nil, "Connecting to your PC", "Allow everything iOS asks for.")
+        (connecting, trouble, notice, activity, detail) = (true, nil, nil, "Connecting to your PC", "Allow everything iOS asks for.")
         // iOS asks for each permission in turn, and only while the app is open.
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
             DispatchQueue.main.async { self.use(once) }
@@ -243,7 +275,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             case .success:
                 lasting.save()
                 Log.shared.add("connected")
-                (self.paired, self.connecting, self.activity, self.detail) = (true, false, "Connected to your PC", Self.idle)
+                (self.paired, self.connecting) = (true, false)
                 UserDefaults.standard.set(offer.o, forKey: "last")
                 self.check()
                 #if targetEnvironment(simulator)
@@ -258,8 +290,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     private func stopConnecting(_ why: String) {
         Log.shared.add("not connected: \(why)")
-        (connecting, trouble) = (false, why)
-        (activity, detail) = (paired ? "Not connected to the new PC" : "Ready", why)
+        (connecting, trouble, notice) = (false, why, paired ? why : nil)
         if let old = Pairing.load() { use(old) } else { radio?.stop(); pairing = nil }
     }
 
@@ -280,7 +311,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         stayAwake()
         drop()
         job = Job(offer: offer)
-        question = offer
+        (question, notice) = (offer, nil)
         checkRoom()
         let note = UNMutableNotificationContent()
         note.title = "Your PC wants to share \(offer.what)"
@@ -327,9 +358,15 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         stayAwake()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["offer"])
         job?.accepted = true
-        (question, receiving, activity, detail, lastContact, acceptedAt) = (nil, true, "Receiving", nil, nil, .now)
+        (question, receiving, notice, lastContact, acceptedAt) = (nil, true, nil, nil, .now)
+        announce()
         if radio?.canAnswer == true { tell("accepted") }
         fetch()
+    }
+
+    private func announce() {
+        guard let offer = job?.offer else { return }
+        (activity, detail, pace) = ("Receiving \(offer.what)", offer.size, nil)
     }
 
     /// Whether everything that is offered fits on the iPhone.
@@ -347,14 +384,14 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         guard question != nil else { return }
         Log.shared.add("declined")
         tell("declined")
-        close("Declined", notify: false)
+        close("Declined", notify: false, problem: false)
     }
 
     func stop() {
         guard receiving else { return }
         Log.shared.add("stopped")
         tell("stopped")
-        close("Stopped", notify: false)
+        close("Stopped", notify: false, problem: false)
     }
 
     /// The PC has ended the share, or (`surely` false) is out of reach.
@@ -426,7 +463,6 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
 
     private func download(_ file: Listed) {
         guard let job else { return }
-        (activity, detail) = ("Receiving \(file.r ?? file.n)", file.r == nil ? nil : file.n)
         web?.download(job.offer, file, resume: job.resume)
     }
 
@@ -434,7 +470,24 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         guard let job, job.total > 0 else { return }
         lastContact = .now
         let now = Double(job.got + bytes) / Double(job.total)
-        if abs(now - (fraction ?? -1)) >= 0.005 { fraction = now }
+        if abs(now - (fraction ?? -1)) >= 0.005 { (fraction, detail) = (now, words(job.got + bytes, of: job.total)) }
+    }
+
+    /// For example "15.3 MB of 24.6 MB, a few seconds left".
+    private func words(_ here: Int64, of all: Int64) -> String {
+        if let last = pace {
+            let time = Date.now.timeIntervalSince(last.at)
+            if time >= 1 {
+                let new = Double(max(0, here - last.bytes)) / time
+                pace = (.now, here, last.speed == 0 ? new : last.speed * 0.7 + new * 0.3)
+            }
+        } else { pace = (.now, here, 0) }
+        let amount = "\(ByteCountFormatter.string(fromByteCount: here, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: all, countStyle: .file))"
+        guard let speed = pace?.speed, speed > 0 else { return amount }
+        let left = Double(all - here) / speed
+        // Nobody needs hours, and the number has to fit into one.
+        let time = left < 10 ? "a few seconds" : left < 50 ? "about \(Int((left / 10).rounded(.up)) * 10) seconds" : left < 90 ? "about a minute" : left < 6000 ? "about \(Int((left / 60).rounded())) minutes" : "more than an hour"
+        return "\(amount), \(time) left"
     }
 
     private func downloaded(_ result: Result<URL, Error>) {
@@ -445,6 +498,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             lastContact = .now
             do {
                 try keep(place, file)
+                progressed(0)       // small files are here before they say how far they are
                 refreshSoon()
                 report(file, problem: nil)
             } catch { failed(file, "The iPhone couldn't save it: \(error.localizedDescription)") }
@@ -504,7 +558,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     /// Tried again soon, and also at every signal from the PC in case the app sleeps until then.
     private func later(_ error: Error) {
         guard let job else { return }
-        busy = false
+        (busy, pace) = (false, nil)
         if let refused = error as? Web.Refused, [401, 410].contains(refused.status) { return close(arrived(job, "Your PC ended the share")) }
         if lastContact == nil, Date.now.timeIntervalSince(acceptedAt) > 20 {
             Log.shared.add("never reached the PC: \(error.localizedDescription)")
@@ -528,17 +582,19 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         let here = Array(job.saved.values) + Array(job.folders.values)
         if let one = here.first { parts.append("\(here.count == 1 ? one : count(here.count, job.folders.isEmpty ? job.offer.k ?? "file" : "item")) saved to Files") }
         if !job.failed.isEmpty { parts.append("\(count(job.failed.count, "file")) not saved") }
-        close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "))
+        let problem = parts.isEmpty || !job.failed.isEmpty
+        if !problem { finished += 1 }
+        close(parts.isEmpty ? "Nothing arrived" : parts.joined(separator: ", "), problem: problem)
     }
 
-    private func close(_ text: String, notify: Bool = true) {
+    private func close(_ text: String, notify: Bool = true, problem: Bool = true) {
         guard let offer = job?.offer else { return }
         Log.shared.add("finished: \(text), \(state)")
         if let job, job.accepted, !job.saved.isEmpty || !job.folders.isEmpty { mark(Set(job.saved.values).union(job.folders.values)) }
         UserDefaults.standard.set(offer.o, forKey: "last")
         drop()
         refresh()
-        (activity, detail) = (text, Self.idle)
+        notice = problem ? text : nil
         if notify { say(text) }
         let count = Log.shared.lines.count
         web?.ask(offer, "log", Lines(lines: Log.shared.unsent)) { if case .success = $0 { Log.shared.markSent(upTo: count) } }
@@ -556,7 +612,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         queue = []
         web?.cancel()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["offer"])
-        (question, full, receiving, fraction, busy, lastContact) = (nil, nil, false, nil, false, nil)
+        (question, full, receiving, fraction, busy, lastContact, pace) = (nil, nil, false, nil, false, nil, nil)
     }
 
     /// Bluetooth is there before Wi-Fi, so short answers go that way if they can.
@@ -578,6 +634,9 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             let now = Storage.all()
             DispatchQueue.main.async {
                 (self.files, self.looked) = (now, true)
+                #if targetEnvironment(simulator)
+                if Self.look == "empty" { self.files = [] }
+                #endif
                 self.checkRoom()        // something may have been deleted
                 done()
             }
@@ -622,7 +681,7 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         guard let link = Storage.link(to: name) else { return }
         UIApplication.shared.open(link) { opened in
             Log.shared.add("folder opened: \(opened)")
-            if !opened { self.detail = "Open the Files app and choose On My iPhone, then WinDrop." }
+            if !opened { self.notice = "Open the Files app and choose On My iPhone, then WinDrop." }
         }
     }
 
@@ -670,6 +729,9 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
     // MARK: Checking in the simulator, which has no Bluetooth
 
     #if targetEnvironment(simulator)
+    /// The screen that is to be shown for a picture.
+    static let look = UserDefaults.standard.string(forKey: "look")
+
     /// Checks/pc.py plays the PC. The offers come from the command line: first to connect, then files, accepted at once.
     private func startCheck() {
         if let names = UserDefaults.standard.string(forKey: "delete") {
@@ -677,6 +739,8 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
             delete(Set(names.split(separator: "/").map(String.init))) { Log.shared.add("files before \(before), now \(self.files.count)") }
         }
         if UserDefaults.standard.bool(forKey: "disconnect") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.disconnect() } }
+        if Self.look == "receiving" { (receiving, activity, detail, fraction) = (true, "Receiving 3 photos", "15.3 MB of 24.6 MB, a few seconds left", 0.62) }
+        if Self.look == "question" { question = Offer(o: "look", a: "", v: "files", k: "photo", c: 3, b: 24_600_000, n: "") }
         // More than any iPhone holds.
         if let offer = checkOffer("huge") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.take(offer); self.accept() } }
         // Left as a question, which the next start finds again.
