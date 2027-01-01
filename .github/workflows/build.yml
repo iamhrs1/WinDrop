@@ -133,9 +133,8 @@ jobs:
       - name: Forget an old question
         run: |
           log="$data/Library/Application Support/log.txt"
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -left "$(cat build/start/left-offer)"
-          sleep 8
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios
+          bash Checks/start.sh "$log" -left "$(cat build/start/left-offer)"
+          bash Checks/start.sh "$log"
           for i in $(seq 60); do grep -q "no longer shares Left.txt" "$log" && break; sleep 1; done
           grep -q "no longer shares Left.txt" "$log" || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; exit 1; }
 
@@ -143,10 +142,10 @@ jobs:
         run: |
           log="$data/Library/Application Support/log.txt"; result=0
           plutil -p "$data/Library/Preferences/app.windrop.ios.plist" | grep -q '"pc-version" => "9.8"' || { echo "::error::the PC's version wasn't kept"; result=1; }
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -about YES
-          sleep 8
+          bash Checks/start.sh "$log" -about YES
+          sleep 3
           bash Checks/picture.sh about
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -huge "$(cat build/start/huge-offer)"
+          bash Checks/start.sh "$log" -huge "$(cat build/start/huge-offer)"
           for i in $(seq 60); do grep -q "not accepted: Not enough space" "$log" && break; sleep 1; done
           grep -q "not accepted: Not enough space" "$log" || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; result=1; }
           exit $result
@@ -156,10 +155,9 @@ jobs:
         run: |
           log="$data/Library/Application Support/log.txt"; before=$(find "$data/Documents" -type f | wc -l)
           [ -e "$data/Library/Application Support/pairing.json" ]
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios -disconnect YES
+          bash Checks/start.sh "$log" -disconnect YES
           for i in $(seq 60); do grep -q " disconnected" "$log" && break; sleep 1; done
-          sleep 4
-          xcrun simctl launch --terminate-running-process "$device" app.windrop.ios
-          sleep 8
+          bash Checks/start.sh "$log"
+          sleep 3
           bash Checks/picture.sh disconnected
           [ ! -e "$data/Library/Application Support/pairing.json" ] && [ "$(find "$data/Documents" -type f | wc -l)" -eq "$before" ] || { echo "::error::$(tail -5 "$log" | tr '\n' ' ')"; exit 1; }

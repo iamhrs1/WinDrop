@@ -21,6 +21,7 @@ struct Thumbnail: View {
         }
         .frame(width: Self.side, height: Self.side)
         .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay { if picture != nil { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary) } }      // a white page on white
         .accessibilityHidden(true)      // the name says it
         .task(id: key) {
             guard !file.isFolder else { return }

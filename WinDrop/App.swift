@@ -25,6 +25,7 @@ final class Delegate: NSObject, UIApplicationDelegate {
 
 struct MainView: View {
     @ObservedObject private var model = Model.shared
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var preview: URL?
     @State private var editing = EditMode.inactive
     @State private var chosen: Set<String> = []
@@ -177,19 +178,20 @@ struct MainView: View {
 
     /// Opens the file, or the folder in the Files app, except while several are being chosen.
     @ViewBuilder private func row(_ file: Stored) -> some View {
-        let label = LabeledContent {
-            HStack(spacing: 8) {
-                Text(size(file.size))
-                if model.new.contains(file.name) { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityElement().accessibilityLabel("New") }
+        // With very large text the size goes below the name.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+        let label = HStack(spacing: 12) {
+            Thumbnail(file: file)
+            layout {
+                Text(file.name).foregroundStyle(Color.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Text(size(file.size)).foregroundStyle(Color.secondary).fixedSize()
+                    if model.new.contains(file.name) { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityElement().accessibilityLabel("New") }
+                }
             }
-        } label: {
-            HStack(spacing: 12) {
-                Thumbnail(file: file)
-                Text(file.name).foregroundStyle(Color.primary).lineLimit(1)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(file.isFolder ? "Folder" : "")
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(file.isFolder ? "Folder" : "")
         if editing.isEditing {
             label
         } else {
