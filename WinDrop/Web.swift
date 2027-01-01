@@ -104,6 +104,16 @@ final class Web: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    /// Says where the time went when an answer was slow to begin.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let begun = metrics.transactionMetrics.first?.fetchStartDate else { return }
+        let last = metrics.transactionMetrics.last
+        let waited = (last?.responseStartDate ?? metrics.taskInterval.end).timeIntervalSince(begun)
+        guard waited > 3 else { return }
+        func at(_ date: Date?) -> String { date.map { String(format: "%.1f", $0.timeIntervalSince(begun)) } ?? "never" }
+        Log.shared.add("slow: \(task.originalRequest?.url?.path() ?? ""), \(metrics.transactionMetrics.count) tries, reused \(last?.isReusedConnection ?? false), connecting \(at(last?.connectStartDate)), encrypted \(at(last?.secureConnectionEndDate)), asked \(at(last?.requestStartDate)), answered \(at(last?.responseStartDate))")
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard task == current else { return }
         current = nil

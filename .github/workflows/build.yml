@@ -31,6 +31,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build/log.txt; result=${PIPESTATUS[0]}
           # The log needs a sign-in, these notes do not.
           note() { grep -E "$1" build/log.txt | sort -u | head -40 | sed 's|%|%25|g' | awk '{printf "%s%%0A", $0}'; }
+          echo "::notice::$(grep -E "slow|PHONE|HTTP" build/pc.txt | head -60 | sed "s|%|%25|g" | awk "{printf \"%s%%0A\", \$0}")"
           [ $result = 0 ] || echo "::error::$(note 'error:|undefined|Undefined|ld: ')"
           warnings=$(note 'warning:'); [ -z "$warnings" ] || echo "::warning::$warnings"
           exit $result

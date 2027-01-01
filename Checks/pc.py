@@ -29,6 +29,15 @@ def note(text):
 
 class PC(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def setup(self):
+        # In the thread of this connection. Otherwise one that is slow to begin would keep all others waiting.
+        opened = time.monotonic()
+        self.request.do_handshake()
+        if time.monotonic() - opened > 2:
+            note("slow to begin a connection")
+        super().setup()
 
     def reply(self, status, value=None):
         body = b"" if value is None else json.dumps(value).encode()
@@ -116,7 +125,7 @@ class Server(ThreadingHTTPServer):
 server = Server(("127.0.0.1", PORT), PC)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(certificate, private)
-server.socket = context.wrap_socket(server.socket, server_side=True)
+server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 

@@ -31,11 +31,11 @@ enum Storage {
         PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = name
-            options.shouldMoveFile = true       // no second copy of a large video
             PHAssetCreationRequest.forAsset().addResource(with: photos.contains(ending) ? .photo : .video, fileURL: picture, options: options)
         } completionHandler: { ok, error in
             DispatchQueue.main.async {
-                if ok { return done(.success(Received(name: name, inPhotos: true))) }
+                // Photos gets a copy: if it were allowed to move the file, it would also remove one that it refuses.
+                if ok { try? FileManager.default.removeItem(at: picture); return done(.success(Received(name: name, inPhotos: true))) }
                 Log.shared.add("Photos didn't take it: \(error?.localizedDescription ?? "no reason")")
                 done(Result { try toFiles(picture, name) })
             }
