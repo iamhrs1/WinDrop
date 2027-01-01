@@ -78,7 +78,12 @@ struct MainView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { select(false) } }
                 ToolbarItem(placement: .bottomBar) {
                     Button(role: .destructive) { ask(chosen) } label: {
-                        Label(chosen.isEmpty ? "Delete" : "Delete \(chosen.count) \(kind(of: chosen))", systemImage: "trash").labelStyle(.titleAndIcon)
+                        // A Label would show only its symbol here.
+                        HStack(spacing: 6) {
+                            Image(systemName: "trash").accessibilityHidden(true)
+                            Text(chosen.isEmpty ? "Delete" : "Delete \(chosen.count) \(kind(of: chosen))")
+                        }
+                        .padding(.horizontal, 6)
                     }
                     .tint(.red)
                     .disabled(chosen.isEmpty)
@@ -232,6 +237,7 @@ struct MainView: View {
     #if targetEnvironment(simulator)
     /// For the pictures of Checks.
     private func pose() async {
+        Log.shared.add("on the screen")
         guard let look = Model.look else { return }
         try? await Task.sleep(for: .seconds(2))
         switch look {
@@ -241,6 +247,8 @@ struct MainView: View {
         case "delete": ask(Set(model.files.prefix(1).map(\.name)))
         default: break
         }
+        try? await Task.sleep(for: .seconds(1))
+        Log.shared.add("shows \(look)")
     }
     #endif
 }

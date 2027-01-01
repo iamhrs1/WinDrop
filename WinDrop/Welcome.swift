@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// How to connect a PC, before there is one.
 struct Welcome: View {
@@ -10,7 +9,7 @@ struct Welcome: View {
             ScrollView {
                 VStack(spacing: 48) {
                     VStack(spacing: 24) {
-                        logo.accessibilityHidden(true)
+                        Image("Logo").resizable().frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).accessibilityHidden(true)
                         Text("Connect Your PC").font(.largeTitle.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                     }
                     if model.connecting {
@@ -40,14 +39,6 @@ struct Welcome: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { NavigationLink(value: Page.settings) { Label("Settings", systemImage: "gearshape") } }
-        }
-    }
-
-    @ViewBuilder private var logo: some View {
-        if let icon = UIImage(named: "AppIcon") {
-            Image(uiImage: icon).resizable().frame(width: 80, height: 80).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        } else {
-            Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 56)).foregroundStyle(.tint)
         }
     }
 
